@@ -88,7 +88,15 @@ class BacktestResult:
             step_secs = float(e.index.to_series().diff().dt.total_seconds().median())
             if math.isfinite(step_secs) and step_secs > 0.0:
                 ppy = ANN * 86400.0 / step_secs
-        years = len(e) / ppy
+        elapsed_years = (
+            (e.index[-1] - e.index[0]).total_seconds()
+            + (
+                e.index.to_series().diff().dt.total_seconds().median()
+                if len(e) > 1
+                else 0.0
+            )
+        ) / (ANN * 86400.0)
+        years = elapsed_years if elapsed_years > 0 else len(e) / ppy
         ret = e.pct_change().dropna()
         return {
             "cagr": (e.iloc[-1] / e.iloc[0]) ** (1 / years) - 1,

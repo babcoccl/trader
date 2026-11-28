@@ -326,7 +326,8 @@ def _resample(bars: dict[str, pd.DataFrame], bar_tf: str) -> dict[str, pd.DataFr
 
 
 _WEIGHTS_CACHE: dict[
-    tuple[str, str, tuple[str, ...]], tuple[pd.DataFrame, pd.Series | None]
+    tuple[str, str, tuple[str, ...], tuple[object, object, int, object, int]],
+    tuple[pd.DataFrame, pd.Series | None],
 ] = {}
 
 
@@ -442,11 +443,19 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
         ).isoformat()
         band = float(p.get("rebalance_band", 0.20))
         # Signals/weights do not depend on the fee tier: cache per
-        # (sleeve, params, universe) so sweeps compute them once.
+        # (sleeve, params, universe, data extent) so sweeps compute them
+        # once and a data refresh (appended rows) gets fresh signals.
         cache_key = (
             sleeve,
             json.dumps(p, sort_keys=True, default=str),
             tuple(available),
+            (
+                closes.index[0],
+                closes.index[-1],
+                len(closes),
+                funding_df.index[-1] if len(funding_df) else None,
+                len(funding_df),
+            ),
         )
         if cache_key not in _WEIGHTS_CACHE:
             _WEIGHTS_CACHE[cache_key] = _candidate_weights(

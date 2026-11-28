@@ -495,13 +495,16 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
             start=str(bench_idx[0].date()),
             end=str(bench_idx[-1].date()),
         )
-        # Daily trend equity dated at close of day t applies from day t+1.
         te = trend_res.equity.copy()
-        te.index = te.index + pd.Timedelta(days=1)
-        combo = (
-            result.equity + te.reindex(bench_idx, method="ffill").fillna(te.iloc[0])
-        ) / 2
-        combined = (combo, trend_res)
+        if preset["kind"] == "intraday":
+            # Daily trend equity dated at close of day t applies from day t+1
+            # on the finer intraday grid; daily grids share close marks.
+            te.index = te.index + pd.Timedelta(days=1)
+        if len(te):
+            combo = (
+                result.equity + te.reindex(bench_idx, method="ffill").fillna(te.iloc[0])
+            ) / 2
+            combined = (combo, trend_res)
 
     return _wrap_result(
         params,
@@ -580,15 +583,16 @@ def _split_stats(
             - result.equity.loc[start:end].index[0]
         ).total_seconds()
         / (365.25 * 86400),
-        1e-9,
+        # Floor at one day: a single-day split still covers a day of fills.
+        1 / 365.25,
     )
     if intraday:
-        # stats() annualizes rows as days; rescale daily-derived metrics by
-        # the true elapsed time so intraday runs get real CAGR/Sharpe/etc.
+        # stats() treated each bar as a day, so its "years" is ratio× the
+        # true elapsed years; rescale annualized metrics by that factor.
         ratio = (len(result.equity.loc[start:end]) / engine.ANN) / years
-        stats["cagr"] = (1 + stats["cagr"]) ** (1 / ratio) - 1
-        stats["sharpe"] = stats["sharpe"] / math.sqrt(ratio)
-        stats["turnover_yr"] = stats["turnover_yr"] / ratio
+        stats["cagr"] = (1 + stats["cagr"]) ** ratio - 1
+        stats["sharpe"] = stats["sharpe"] * math.sqrt(ratio)
+        stats["turnover_yr"] = stats["turnover_yr"] * ratio
     trades = [
         t
         for t in result.trades

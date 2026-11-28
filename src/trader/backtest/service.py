@@ -5,6 +5,7 @@ the requested starting capital, with an equal-weight buy-and-hold benchmark.
 """
 
 import json
+import math
 import os
 from datetime import date
 from decimal import Decimal
@@ -344,8 +345,8 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
 
     needs = preset["requires"]
     missing: list[str] = []
-    funding = load_funding() if "funding" in needs else None
-    intraday = load_intraday() if "intraday" in needs else None
+    funding = load_funding(FUNDING_CSV) if "funding" in needs else None
+    intraday = load_intraday(INTRADAY_CSV) if "intraday" in needs else None
     if "funding" in needs and funding is None:
         missing.append(
             f"funding ({FUNDING_CSV} — run scripts/fetch_backtest_data.py --funding)"
@@ -468,7 +469,12 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
         _, dcloses = engine.load_fixture(str(FIXTURE))
         bench_cols = available or list(dcloses.columns)
         daily_bench = _benchmark(dcloses[bench_cols], dcloses.index)
-        bench = daily_bench.reindex(bench_idx, method="ffill").fillna(1.0) * capital
+        # Shift daily closes +1 day so an intraday bar only sees the prior
+        # day's benchmark close, then normalize to start at the window.
+        daily_bench.index = daily_bench.index + pd.Timedelta(days=1)
+        bench = daily_bench.reindex(bench_idx, method="ffill")
+        first = bench.dropna().iloc[0] if bench.notna().any() else 1.0
+        bench = (bench.fillna(first) / first) * capital
         primary = (available or ["BTC-USD"])[0]
         prices = dcloses[primary].reindex(bench_idx, method="ffill")
     else:
@@ -489,7 +495,12 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
             start=str(bench_idx[0].date()),
             end=str(bench_idx[-1].date()),
         )
-        combo = (result.equity + trend_res.equity.reindex(bench_idx).ffill()) / 2
+        # Daily trend equity dated at close of day t applies from day t+1.
+        te = trend_res.equity.copy()
+        te.index = te.index + pd.Timedelta(days=1)
+        combo = (
+            result.equity + te.reindex(bench_idx, method="ffill").fillna(te.iloc[0])
+        ) / 2
         combined = (combo, trend_res)
 
     return _wrap_result(
@@ -558,6 +569,26 @@ def _split_stats(
             )
         }
     stats = result.stats(start=start, end=end)
+    intraday = (
+        result.equity.index[1] - result.equity.index[0] < pd.Timedelta(days=1)
+        if len(result.equity) > 1
+        else False
+    )
+    years = max(
+        (
+            result.equity.loc[start:end].index[-1]
+            - result.equity.loc[start:end].index[0]
+        ).total_seconds()
+        / (365.25 * 86400),
+        1e-9,
+    )
+    if intraday:
+        # stats() annualizes rows as days; rescale daily-derived metrics by
+        # the true elapsed time so intraday runs get real CAGR/Sharpe/etc.
+        ratio = (len(result.equity.loc[start:end]) / engine.ANN) / years
+        stats["cagr"] = (1 + stats["cagr"]) ** (1 / ratio) - 1
+        stats["sharpe"] = stats["sharpe"] / math.sqrt(ratio)
+        stats["turnover_yr"] = stats["turnover_yr"] / ratio
     trades = [
         t
         for t in result.trades
@@ -565,7 +596,6 @@ def _split_stats(
         and (end is None or t["date"] <= pd.Timestamp(end))
     ]
     sells = [t for t in trades if t["side"] == "SELL" and t["size"] > 0]
-    years = max(len(result.equity.loc[start:end]) / engine.ANN, 1e-9)
     wins = sum(1 for t in sells if t["pnl"] > 0)
     bps = [
         t["pnl"] / (t["size"] * t["price"]) * 10_000

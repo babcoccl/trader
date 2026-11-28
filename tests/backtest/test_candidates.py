@@ -156,7 +156,7 @@ def test_each_candidate_preset_runs(sleeve: str) -> None:
 
 
 def test_candidate_missing_data_graceful(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(service, "load_funding", lambda: None)
+    monkeypatch.setattr(service, "load_funding", lambda *a: None)
     result = service.execute_backtest(
         _params(strategy_sleeve="funding_downtrend", params={})
     )

@@ -283,7 +283,6 @@ export function Backtest() {
     try {
       const parsed = JSON.parse(params) as BacktestParams;
       if (isCandidate) {
-        parsed.strategy_sleeve = sleeve;
         parsed.execution_mode = execMode;
         parsed.combine_trend = combine;
         if (feeTier) parsed.fee_tier = feeTier;
@@ -294,9 +293,8 @@ export function Backtest() {
           pv[k] = Number.isNaN(n) ? v : n;
         }
         if (Object.keys(pv).length) parsed.params = pv;
-      } else if (!parsed.strategy_sleeve) {
-        parsed.strategy_sleeve = sleeve;
       }
+      parsed.strategy_sleeve = sleeve;
       setParseError(null);
       mutation.mutate(parsed);
     } catch (e) {

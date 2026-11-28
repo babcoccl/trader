@@ -100,9 +100,10 @@ def funding_downtrend_weights(
             continue
         roll = funding[c].rolling(funding_window_days, min_periods=1).mean()
         if funding_zscore is not None:
+            # Z-score of the latest funding print vs its own window.
             std = funding[c].rolling(funding_window_days, min_periods=2).std()
             mean = funding[c].rolling(funding_window_days).mean()
-            ok = ((roll - mean) / std) < funding_zscore
+            ok = ((funding[c] - mean) / std) < funding_zscore
         else:
             ok = roll < funding_threshold
         w.loc[gate & ok.reindex(closes.index).fillna(False), c] = max_weight

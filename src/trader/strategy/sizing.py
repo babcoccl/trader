@@ -46,6 +46,6 @@ def target_weights(
 def should_trade(target: float, current: float, band: float = 0.20) -> bool:
     """Trade only if abs(target - current) > band * max(target, current),
     or target is 0 and current is not."""
-    return abs(target - current) > band * max(target, current) or (
+    return abs(target - current) > band * max(abs(target), abs(current)) or (
         target == 0 and current != 0
     )

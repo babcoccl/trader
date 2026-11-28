@@ -326,10 +326,6 @@ def run_intraday_flush_mr(
                 turnover[ts] += notional
                 del positions[s]
 
-        e = cash + sum(
-            p["units"] * float(bars[s].loc[ts, "close"]) for s, p in positions.items()
-        )
-
         # entries: limit placed from bar T-1 data, filled inside bar T
         for s, frame in bars.items():
             if s in positions or s not in prev:
@@ -343,7 +339,12 @@ def run_intraday_flush_mr(
             limit = prev[s]["close"] - entry_atr_mult * atr_prev
             bar = bars[s].loc[ts]
             if bar["low"] <= limit * (1 - tt):
-                notional = min(max_weight * e, cash)
+                # Size against equity marked at the previous bar's close:
+                # this bar's close is not knowable when the limit rests.
+                e_prev = cash + sum(
+                    p["units"] * float(prev[s2]["close"]) for s2, p in positions.items()
+                )
+                notional = min(max_weight * e_prev, cash)
                 if notional <= 0:
                     continue
                 fee = notional * cost.maker_fee

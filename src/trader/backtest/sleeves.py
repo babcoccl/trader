@@ -76,6 +76,7 @@ def funding_downtrend_weights(
     funding_window_days: int = 7,
     funding_threshold: float = 0.0,
     funding_zscore: float | None = None,
+    funding_zscore_lookback: int = 30,
     max_weight: float = 0.25,
     assets: list[str] | None = None,
 ) -> pd.DataFrame:
@@ -84,8 +85,9 @@ def funding_downtrend_weights(
     An asset is held on day D when the primary asset's rule count (day D,
     applied at D+1 open by the engine) is at most ``max_rules`` and that
     asset's rolling mean daily funding is below ``funding_threshold`` — or,
-    when ``funding_zscore`` is set, when the funding z-score over
-    ``funding_window_days`` is below it.
+    when ``funding_zscore`` is set, when the z-score of the
+    ``funding_window_days`` rolling mean against a ``funding_zscore_lookback``
+    rolling mean/std is below it.
     """
     symbols = assets or [c.split("-")[0] for c in closes.columns]
     cols = [f"{a}-USD" for a in symbols if f"{a}-USD" in closes.columns]
@@ -100,10 +102,17 @@ def funding_downtrend_weights(
             continue
         roll = funding[c].rolling(funding_window_days, min_periods=1).mean()
         if funding_zscore is not None:
-            # Z-score of the latest funding print vs its own window.
-            std = funding[c].rolling(funding_window_days, min_periods=2).std()
-            mean = funding[c].rolling(funding_window_days).mean()
-            ok = ((funding[c] - mean) / std) < funding_zscore
+            # Z-score of the signal-window mean vs a longer lookback window.
+            mean = (
+                funding[c]
+                .rolling(
+                    funding_zscore_lookback,
+                    min_periods=min(14, funding_zscore_lookback),
+                )
+                .mean()
+            )
+            std = funding[c].rolling(funding_zscore_lookback, min_periods=2).std()
+            ok = ((roll - mean) / std) < funding_zscore
         else:
             ok = roll < funding_threshold
         w.loc[gate & ok.reindex(closes.index).fillna(False), c] = max_weight
@@ -147,13 +156,15 @@ def regime_composite_weights(
 
     trend_w = pd.DataFrame(index=closes.index, columns=closes.columns, dtype=float)
     vols = {s: sizing.annual_vol(closes[s]) for s in closes.columns}
+    # Full signal/vol histories computed once in O(N), not per day.
+    sigs = {s: ensemble.signal(closes[s]) for s in closes.columns}
     for day in closes.index:
         if labels[day] != "uptrend" and mixed_mode != "trend":
             trend_w.loc[day] = 0.0
             continue
-        sigs = {s: float(ensemble.signal(closes[s])[day]) for s in closes.columns}
+        sig = {s: float(sigs[s][day]) for s in closes.columns}
         trend_w.loc[day] = sizing.target_weights(
-            sigs, {s: vols[s][day] for s in closes.columns}, vol_target
+            sig, {s: vols[s][day] for s in closes.columns}, vol_target
         )
     trend_w = trend_w.fillna(0.0)
 
@@ -197,10 +208,12 @@ def trend_long_short_fut_weights(
     vols = {s: sizing.annual_vol(closes[s]) for s in symbols}
 
     long_w = pd.DataFrame(index=closes.index, columns=symbols, dtype=float)
+    # Full signal/vol histories computed once in O(N), not per day.
+    sigs = {s: ensemble.signal(closes[s]) for s in symbols}
     for day in closes.index:
-        sigs = {s: float(ensemble.signal(closes[s])[day]) for s in symbols}
+        sig = {s: float(sigs[s][day]) for s in symbols}
         long_w.loc[day] = sizing.target_weights(
-            sigs, {s: vols[s][day] for s in symbols}, vol_target
+            sig, {s: vols[s][day] for s in symbols}, vol_target
         )
     long_w = long_w.fillna(0.0)
 
@@ -239,6 +252,7 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "funding_window_days": 7,
             "funding_threshold": 0.0,
             "funding_zscore": None,
+            "funding_zscore_lookback": 30,
             "max_weight": 0.25,
             "assets": ["BTC", "ETH"],
         },

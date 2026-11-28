@@ -162,3 +162,15 @@ def test_should_trade() -> None:
     assert sizing.should_trade(0.5, 0.3)
     assert sizing.should_trade(0.0, 0.1)  # exit always trades
     assert not sizing.should_trade(0.0, 0.0)
+
+
+def test_should_trade_signed_weights() -> None:
+    # Sign flips always trade: |+0.25 - -0.25| = 0.50 > band * 0.25.
+    assert sizing.should_trade(-0.25, 0.25)
+    assert sizing.should_trade(0.25, -0.25)
+    # Short resizes obey the band like longs.
+    assert not sizing.should_trade(-0.30, -0.25, band=0.20)
+    assert sizing.should_trade(-0.55, -0.30, band=0.20)
+    # Short -> flat matches long -> flat: always trades.
+    assert sizing.should_trade(0.0, -0.10)
+    assert sizing.should_trade(0.0, 0.10)

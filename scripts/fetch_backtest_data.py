@@ -19,6 +19,8 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
+from trader.core.clock import Clock, SystemClock
+
 API = "https://data-api.binance.vision/api/v3/klines"
 OUT = (
     Path(__file__).resolve().parents[1]
@@ -42,14 +44,15 @@ LIMIT = 1000
 MS_DAY = 86_400_000
 
 
-def fetch_daily(symbol: str) -> dict[str, tuple[float, float, float, float]]:
+def fetch_daily(
+    symbol: str, clock: Clock | None = None
+) -> dict[str, tuple[float, float, float, float]]:
     """Return {YYYY-MM-DD: (open, high, low, close)} for closed UTC days."""
     rows: dict[str, tuple[float, float, float, float]] = {}
+    clock = clock or SystemClock()
     start_ms = int(START.timestamp() * 1000)
     today_ms = int(
-        datetime.now(tz=UTC)
-        .replace(hour=0, minute=0, second=0, microsecond=0)
-        .timestamp()
+        clock.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         * 1000
     )
     while start_ms < today_ms:
@@ -127,11 +130,12 @@ def _get(url: str) -> list:
         return json.loads(resp.read())
 
 
-def fetch_funding(instrument: str) -> dict[str, float]:
+def fetch_funding(instrument: str, clock: Clock | None = None) -> dict[str, float]:
     """{YYYY-MM-DD: mean funding rate} from Deribit perp funding history."""
     rows: dict[str, list[float]] = {}
+    clock = clock or SystemClock()
     start_ms = int(INTRADAY_START.timestamp() * 1000)
-    end_ms = int(datetime.now(tz=UTC).timestamp() * 1000)
+    end_ms = int(clock.now().timestamp() * 1000)
     while start_ms < end_ms:
         data = _get(
             f"{FUNDING_API}?instrument_name={instrument}"
@@ -152,11 +156,14 @@ def fetch_funding(instrument: str) -> dict[str, float]:
     return {d: sum(v) / len(v) for d, v in rows.items()}
 
 
-def fetch_intraday(symbol: str) -> dict[str, tuple[float, float, float, float]]:
+def fetch_intraday(
+    symbol: str, clock: Clock | None = None
+) -> dict[str, tuple[float, float, float, float]]:
     """{ISO hour: (open, high, low, close)} of closed 1h bars."""
     rows: dict[str, tuple[float, float, float, float]] = {}
+    clock = clock or SystemClock()
     start_ms = int(INTRADAY_START.timestamp() * 1000)
-    end_ms = int(datetime.now(tz=UTC).timestamp() * 1000)
+    end_ms = int(clock.now().timestamp() * 1000)
     while start_ms < end_ms:
         klines = _get(
             f"{API}?symbol={symbol}&interval=1h"

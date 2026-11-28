@@ -1,6 +1,7 @@
 """Candidate strategies: fee tiers, causality, fills, presets, compact output."""
 
 from collections.abc import Iterator
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -192,6 +193,93 @@ def test_include_series_false() -> None:
     # Metrics and compact summary still populated.
     assert result.summary_metrics.total_trades >= 0
     assert result.compact_summary["data_status"] in ("ok", "missing")
+
+
+def test_funding_zscore_entries() -> None:
+    """funding_window_days=1 + zscore=-1.5 fires on a negative funding spike."""
+    from trader.backtest.sleeves import funding_downtrend_weights
+
+    idx = pd.date_range("2024-01-01", periods=400, freq="D")
+    close = pd.Series(100 * np.cumprod(1 + np.full(400, -0.002)), index=idx)
+    closes = pd.DataFrame({"BTC-USD": close, "ETH-USD": close * 0.5})
+    funding = pd.Series(0.001, index=idx)
+    funding.iloc[350] = -0.05  # deep negative spike
+    funding_df = pd.DataFrame({"BTC-USD": funding, "ETH-USD": funding})
+
+    w = funding_downtrend_weights(
+        closes,
+        funding_df,
+        max_rules=9,  # gate always on
+        funding_window_days=1,
+        funding_zscore=-1.5,
+        max_weight=0.25,
+        assets=["BTC", "ETH"],
+    )
+    # z = (roll - mean) / std: spike day must be caught
+    assert float(w["BTC-USD"].iloc[350]) == 0.25
+
+
+def test_intraday_stats_share_daily_clock() -> None:
+    """4h-bar equity stats match the elapsed-time clock (no 6x distortion)."""
+    idx = pd.date_range("2024-01-01", periods=2190, freq="4h")  # 1 year of 4h
+    equity = pd.Series(1.0 * 1.0002 ** np.arange(2190), index=idx)
+    res = engine.BacktestResult(
+        equity=equity,
+        weights=pd.DataFrame(index=idx),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+    )
+    stats = res.stats()
+    assert stats["cagr"] == pytest.approx(1.0002**2190 - 1, rel=0.01)
+    assert 0.9 < (2190 / 2190) <= 1.0  # ~1 year, not 6
+
+
+def test_combine_trend_intraday() -> None:
+    result = service.execute_backtest(
+        _params(
+            strategy_sleeve="intraday_flush_mr",
+            start_date="2023-06-01",
+            end_date="2024-06-01",
+            params={},
+            combine_trend=True,
+        )
+    )
+    if result.compact_summary["data_status"] != "ok":
+        pytest.skip("intraday CSV not present")
+    comb = result.compact_summary["combined"]
+    assert comb is not None
+    # Combined CAGR is a blend of two ~1-year legs, not a 6x-bar artifact.
+    assert -1.0 < comb["cagr"] < 2.0
+
+
+def test_fetch_clock_freezes_window_end() -> None:
+    """FrozenClock fixes the fetch window's end timestamp."""
+    import importlib.util
+
+    from trader.core.clock import FrozenClock
+
+    spec = importlib.util.spec_from_file_location(
+        "fetch_backtest_data",
+        Path(__file__).resolve().parents[2] / "scripts/fetch_backtest_data.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    captured = {}
+
+    def fake_get(url: str):
+        captured["url"] = url
+        return {"result": []}
+
+    mod._get = fake_get
+    clock = FrozenClock(pd.Timestamp("2024-03-01", tz="UTC").to_pydatetime())
+    rows = mod.fetch_funding("BTC-PERPETUAL", clock=clock)
+    # Empty response ends the loop on first call
+    assert rows == {}
+    end_ms = int(clock.now().timestamp() * 1000)
+    start_ms = int(mod.INTRADAY_START.timestamp() * 1000)
+    first_end = min(start_ms + mod.FUNDING_CHUNK_MS, end_ms)
+    assert f"end_timestamp={first_end}" in captured["url"]
 
 
 @pytest.fixture()

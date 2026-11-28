@@ -76,19 +76,24 @@ class BacktestResult:
     ) -> dict[str, float]:
         """CAGR, max drawdown, Sharpe, annual turnover, mean exposure.
 
-        ``years`` is row count / 365, so a sliced equity is measured against
-        the slice's own length. Sharpe uses pandas' sample std of daily
-        returns.
+        ``years`` is row count / periods-per-year, where periods-per-year is
+        derived from the median index spacing (365 daily, 2190 at 4h, 8760 at
+        1h), so daily and intraday series share one elapsed-time clock.
         """
         e = self.equity.loc[start:end]
         t = self.turnover.loc[start:end]
         x = self.exposure.loc[start:end]
-        years = len(e) / ANN
+        ppy = float(ANN)
+        if len(e) > 1:
+            step_secs = float(e.index.to_series().diff().dt.total_seconds().median())
+            if math.isfinite(step_secs) and step_secs > 0.0:
+                ppy = ANN * 86400.0 / step_secs
+        years = len(e) / ppy
         ret = e.pct_change().dropna()
         return {
             "cagr": (e.iloc[-1] / e.iloc[0]) ** (1 / years) - 1,
             "maxdd": (e / e.cummax() - 1).min(),
-            "sharpe": ret.mean() / ret.std() * math.sqrt(ANN),
+            "sharpe": ret.mean() / ret.std() * math.sqrt(ppy),
             "turnover_yr": t.sum() / years,
             "exposure": x.mean(),
         }

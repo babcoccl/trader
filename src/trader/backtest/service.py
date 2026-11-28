@@ -5,7 +5,6 @@ the requested starting capital, with an equal-weight buy-and-hold benchmark.
 """
 
 import json
-import math
 import os
 from datetime import date
 from decimal import Decimal
@@ -326,14 +325,72 @@ def _resample(bars: dict[str, pd.DataFrame], bar_tf: str) -> dict[str, pd.DataFr
     return {s: f.resample(rule).agg(agg).dropna() for s, f in bars.items()}
 
 
-def _execute_candidate(params: BacktestParams) -> BacktestResult:
-    """Run one of the four contained candidate presets."""
-    from trader.backtest.costs import tier_cost_model
+_WEIGHTS_CACHE: dict[
+    tuple[str, str, tuple[str, ...]], tuple[pd.DataFrame, pd.Series | None]
+] = {}
+
+
+def _candidate_weights(
+    sleeve: str,
+    p: dict[str, Any],
+    closes: pd.DataFrame,
+    funding_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.Series | None]:
+    """Build a daily candidate's (weights, funding_pnl); tier-independent."""
     from trader.backtest.sleeves import (
         funding_downtrend_weights,
         regime_composite_weights,
         trend_long_short_fut_weights,
     )
+
+    funding = funding_df.reindex(closes.index).ffill()
+    if sleeve == "funding_downtrend":
+        return (
+            funding_downtrend_weights(
+                closes,
+                funding,
+                max_rules=int(p["max_rules"]),
+                funding_window_days=int(p["funding_window_days"]),
+                funding_threshold=float(p["funding_threshold"]),
+                funding_zscore=(
+                    None if p["funding_zscore"] is None else float(p["funding_zscore"])
+                ),
+                funding_zscore_lookback=int(p.get("funding_zscore_lookback", 30)),
+                max_weight=float(p["max_weight"]),
+                assets=list(p["assets"]),
+            ),
+            None,
+        )
+    if sleeve == "regime_composite":
+        return (
+            regime_composite_weights(
+                closes,
+                funding,
+                rule_set=str(p["rule_set"]),
+                vol_target=float(p["vol_target"]),
+                mixed_mode=str(p["mixed_mode"]),
+                downtrend_mode=str(p["downtrend_mode"]),
+                dip_z=float(p["dip_z"]),
+                dip_hold_days=int(p["dip_hold_days"]),
+                dip_weight=float(p["dip_weight"]),
+            ),
+            None,
+        )
+    if sleeve == "trend_long_short_fut":
+        return trend_long_short_fut_weights(
+            closes,
+            funding,
+            vol_target=float(p["vol_target"]),
+            short_max_rules=int(p["short_max_rules"]),
+            short_vol_target=float(p["short_vol_target"]),
+            veto_neg_funding=bool(p["veto_neg_funding"]),
+        )
+    raise ValueError(f"unknown candidate sleeve {sleeve!r}")
+
+
+def _execute_candidate(params: BacktestParams) -> BacktestResult:
+    """Run one of the four contained candidate presets."""
+    from trader.backtest.costs import tier_cost_model
 
     sleeve = params.strategy_sleeve
     preset = CANDIDATE_PRESETS[sleeve]
@@ -384,44 +441,18 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
             cast(pd.Timestamp, first).date(),
         ).isoformat()
         band = float(p.get("rebalance_band", 0.20))
-        funding_pnl: pd.Series | None = None
-
-        if sleeve == "funding_downtrend":
-            weights = funding_downtrend_weights(
-                closes,
-                funding_df.reindex(closes.index).ffill(),
-                max_rules=int(p["max_rules"]),
-                funding_window_days=int(p["funding_window_days"]),
-                funding_threshold=float(p["funding_threshold"]),
-                funding_zscore=(
-                    None if p["funding_zscore"] is None else float(p["funding_zscore"])
-                ),
-                max_weight=float(p["max_weight"]),
-                assets=list(p["assets"]),
+        # Signals/weights do not depend on the fee tier: cache per
+        # (sleeve, params, universe) so sweeps compute them once.
+        cache_key = (
+            sleeve,
+            json.dumps(p, sort_keys=True, default=str),
+            tuple(available),
+        )
+        if cache_key not in _WEIGHTS_CACHE:
+            _WEIGHTS_CACHE[cache_key] = _candidate_weights(
+                sleeve, p, closes, funding_df
             )
-        elif sleeve == "regime_composite":
-            weights = regime_composite_weights(
-                closes,
-                funding_df.reindex(closes.index).ffill(),
-                rule_set=str(p["rule_set"]),
-                vol_target=float(p["vol_target"]),
-                mixed_mode=str(p["mixed_mode"]),
-                downtrend_mode=str(p["downtrend_mode"]),
-                dip_z=float(p["dip_z"]),
-                dip_hold_days=int(p["dip_hold_days"]),
-                dip_weight=float(p["dip_weight"]),
-            )
-        elif sleeve == "trend_long_short_fut":
-            weights, funding_pnl = trend_long_short_fut_weights(
-                closes,
-                funding_df.reindex(closes.index).ffill(),
-                vol_target=float(p["vol_target"]),
-                short_max_rules=int(p["short_max_rules"]),
-                short_vol_target=float(p["short_vol_target"]),
-                veto_neg_funding=bool(p["veto_neg_funding"]),
-            )
-        else:
-            raise ValueError(f"unknown candidate sleeve {sleeve!r}")
+        weights, funding_pnl = _WEIGHTS_CACHE[cache_key]
 
         result = engine.run_weights(
             opens, closes, weights, cost, band=band, start=start, end=params.end_date
@@ -495,15 +526,16 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
             start=str(bench_idx[0].date()),
             end=str(bench_idx[-1].date()),
         )
-        te = trend_res.equity.copy()
-        if preset["kind"] == "intraday":
-            # Daily trend equity dated at close of day t applies from day t+1
-            # on the finer intraday grid; daily grids share close marks.
-            te.index = te.index + pd.Timedelta(days=1)
-        if len(te):
-            combo = (
-                result.equity + te.reindex(bench_idx, method="ffill").fillna(te.iloc[0])
-            ) / 2
+        te = trend_res.equity
+        # Both legs share one calendar grid: resample the intraday sleeve to
+        # daily closes before blending with the daily trend curve.
+        cand = (
+            result.equity.resample("1D").last().dropna()
+            if preset["kind"] == "intraday"
+            else result.equity
+        )
+        if len(cand) and len(te):
+            combo = (cand + te.reindex(cand.index, method="ffill")) / 2
             combined = (combo, trend_res)
 
     return _wrap_result(
@@ -571,12 +603,9 @@ def _split_stats(
                 "fee_drag_yr",
             )
         }
+    # stats() derives periods-per-year from the index spacing, so daily and
+    # intraday series share one elapsed-time clock.
     stats = result.stats(start=start, end=end)
-    intraday = (
-        result.equity.index[1] - result.equity.index[0] < pd.Timedelta(days=1)
-        if len(result.equity) > 1
-        else False
-    )
     years = max(
         (
             result.equity.loc[start:end].index[-1]
@@ -586,13 +615,6 @@ def _split_stats(
         # Floor at one day: a single-day split still covers a day of fills.
         1 / 365.25,
     )
-    if intraday:
-        # stats() treated each bar as a day, so its "years" is ratio× the
-        # true elapsed years; rescale annualized metrics by that factor.
-        ratio = (len(result.equity.loc[start:end]) / engine.ANN) / years
-        stats["cagr"] = (1 + stats["cagr"]) ** ratio - 1
-        stats["sharpe"] = stats["sharpe"] * math.sqrt(ratio)
-        stats["turnover_yr"] = stats["turnover_yr"] * ratio
     trades = [
         t
         for t in result.trades
@@ -735,7 +757,10 @@ def _compact(
 
     if combined is not None:
         combo, _ = combined
-        years = len(combo) / engine.ANN
+        years = max(
+            (combo.index[-1] - combo.index[0]).total_seconds() / (365.25 * 86400),
+            1 / 365.25,
+        )
         combo_stats = {
             "cagr": float(combo.iloc[-1] ** (1 / years) - 1) if years > 0 else 0.0,
             "max_dd": float((combo / combo.cummax() - 1).min()),

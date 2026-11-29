@@ -531,7 +531,8 @@ class Executor:
     ) -> Decimal:
         """Clamp a directional buy's quantity so its cost plus fees stays
         inside ``cash - ping_pong reserve``; zero when nothing fits."""
-        alloc = subsidy.ping_pong_allocation(session, order.mode, price)
+        btc_close = _latest_prices(session).get(subsidy.SYMBOL) or Decimal("0")
+        alloc = subsidy.ping_pong_allocation(session, order.mode, btc_close)
         available = max(
             Decimal("0"),
             accounting.cash(session, order.mode) - alloc.reserved_usd,

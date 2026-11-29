@@ -545,17 +545,17 @@ class Executor:
             Decimal("0"),
             accounting.cash(session, order.mode) - alloc.reserved_usd,
         )
-        if market:
-            # A market fill lands at an unknown price: budget as if it
-            # slipped 1% up so the reserve stays untouched.
-            price = price * Decimal("1.01")
+        # A market fill lands at an unknown price: budget as if it slipped
+        # 1% up so the reserve stays untouched. The venue still enforces its
+        # minimum at the real price, so ``price`` stays unbuffered below.
+        est = price * Decimal("1.01") if market else price
         fee = Decimal(str(self._cost.taker_fee + self._cost.slippage))
-        if qty * price * (1 + fee) <= available:
+        if qty * est * (1 + fee) <= available:
             return qty
-        if price <= 0:
+        if est <= 0:
             return Decimal(0)
         rules = adapter.symbol_rules(order.symbol)
-        capped = (available / ((1 + fee) * price)).quantize(
+        capped = (available / ((1 + fee) * est)).quantize(
             rules.lot, rounding=ROUND_DOWN
         )
         return capped if capped * price >= rules.min_notional else Decimal(0)

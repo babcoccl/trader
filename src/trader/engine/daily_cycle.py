@@ -135,7 +135,9 @@ def _load_daily_funding(session: Session, index: pd.Index) -> pd.DataFrame | Non
     df = pd.DataFrame(rows, columns=["symbol", "date", "rate"])
     df["rate"] = df["rate"].astype(float)
     daily = df.groupby([df["date"].dt.floor("D"), "symbol"])["rate"].mean().unstack()
-    return daily.reindex(index).ffill()
+    # One stale day may repeat; longer gaps stay NaN so an expired funding
+    # reading never looks like a fresh observation and still triggers buys.
+    return daily.reindex(index).ffill(limit=1)
 
 
 def run(

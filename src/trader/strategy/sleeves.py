@@ -287,4 +287,8 @@ def regime_composite_weights(
     if downtrend_mode == "funding" and funding is not None:
         fd = funding_downtrend_weights(closes, funding)
         w.loc[labels == "downtrend"] = fd.loc[labels == "downtrend"]
+    # Spot account: never target more than the account. Several dip or
+    # funding sleeves firing together can sum above 1; scale the day down.
+    gross = w.sum(axis=1)
+    w.loc[gross > 1.0] = w.loc[gross > 1.0].div(gross.loc[gross > 1.0], axis=0)
     return w

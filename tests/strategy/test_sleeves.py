@@ -252,3 +252,18 @@ def test_dip_state_expires_after_hold_days() -> None:
     assert state.iloc[120] == 1.0  # the -2.5 sigma day itself
     assert state.iloc[124] == 1.0  # last held day
     assert state.iloc[125] == 0.0  # expired
+
+
+def test_regime_composite_gross_capped_at_one() -> None:
+    """Five assets all dipping in a mixed regime: the day's weights scale
+    down to a 100% target, never a leveraged one."""
+    days = 240
+    index = pd.date_range("2026-01-01", periods=days, freq="D")
+    rise = [100 * 1.0015**i for i in range(days - 1)]
+    path = rise + [rise[-1] * 0.94]
+    closes = pd.DataFrame(
+        {f"A{i}-USD": pd.Series(path, index=index) for i in range(5)}
+    )
+    w = sleeves.regime_composite_weights(closes, downtrend_mode="cash")
+    assert w.iloc[-1].sum() == pytest.approx(1.0)
+    assert w.iloc[-1].tolist() == pytest.approx([0.20] * 5)

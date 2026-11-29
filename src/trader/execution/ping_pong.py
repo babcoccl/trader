@@ -527,9 +527,6 @@ class PingPongWorker:
             return
         if not any(e["side"] == "buy" for e in entries):
             return
-        # The vetoed buys can never fill; do not let them hold the grid open
-        # once these sells drain.
-        self.buys_remaining = 0
         sells = self._sell_entries(
             overrides, budget, btc, ask, asset, min_notional, levels=sell_levels
         )

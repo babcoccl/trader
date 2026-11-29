@@ -460,10 +460,11 @@ def run(
                 # the directional target back so isolated ping-pong capital
                 # still counts toward the account-level exposure checks.
                 if equity > 0:
-                    plan.target_weight = Decimal(
-                        str(portfolio.weights.get(symbol, 0.0))
-                    ) + (Decimal(str(target)) - Decimal(str(current))) * (
-                        directional_equity / equity
+                    plan.target_weight = max(
+                        Decimal("0"),
+                        Decimal(str(portfolio.weights.get(symbol, 0.0)))
+                        + (Decimal(str(target)) - Decimal(str(current)))
+                        * (directional_equity / equity),
                     )
                 verdict = risk_engine.check_plan(plan, portfolio, limits, risk_state)
                 if verdict.ok:

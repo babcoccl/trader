@@ -276,3 +276,10 @@ def test_regime_composite_btc_anchor_not_column_order() -> None:
         closes[["ETH-USD", "BTC-USD"]], downtrend_mode="cash"
     )
     pd.testing.assert_frame_equal(w1, w2[closes.columns])
+    # Funding leg is also order-independent: the entry gate anchors on BTC.
+    funding = pd.DataFrame(-0.001, index=closes.index, columns=closes.columns)
+    w1 = sleeves.regime_composite_weights(closes, funding=funding)
+    w2 = sleeves.regime_composite_weights(
+        closes[["ETH-USD", "BTC-USD"]], funding=funding
+    )
+    pd.testing.assert_frame_equal(w1, w2[closes.columns])

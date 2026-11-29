@@ -70,6 +70,9 @@ class BacktestResult:
     # Fills captured at the open: date, symbol, side, size (units), price,
     # realized pnl (avg-cost basis), fee — all in normalized (capital=1) terms.
     trades: list["TradeFill"] = field(default_factory=list, repr=False)
+    # Equity before caller-side adjustments (funding cashflows, idle-cash
+    # yield): the series fee drag normalizes against. None means "equity".
+    nav_equity: pd.Series | None = field(default=None, repr=False)
 
     def stats(
         self, start: str | None = None, end: str | None = None
@@ -248,6 +251,7 @@ def run_weights(
         turnover=turnover,
         exposure=exposure,
         trades=trades,
+        nav_equity=equity,
     )
 
 
@@ -408,4 +412,5 @@ def run_intraday_flush_mr(
         turnover=turnover / equity,
         exposure=exposure,
         trades=trades,
+        nav_equity=equity,
     )

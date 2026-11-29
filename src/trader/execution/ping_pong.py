@@ -494,8 +494,9 @@ class PingPongWorker:
         )
         # Levels that cannot be quoted can never fill; keeping them pending
         # would stall the grid reset once the quotable side drains.
+        sell_levels = len(sells)
         self.buys_remaining = len(entries)
-        self.sells_remaining = len(sells)
+        self.sells_remaining = sell_levels
         entries += sells
         if not entries:
             return
@@ -526,7 +527,13 @@ class PingPongWorker:
             return
         if not any(e["side"] == "buy" for e in entries):
             return
-        sells = self._sell_entries(overrides, budget, btc, ask, asset, min_notional)
+        # The vetoed buys can never fill; do not let them hold the grid open
+        # once these sells drain.
+        self.buys_remaining = 0
+        sells = self._sell_entries(
+            overrides, budget, btc, ask, asset, min_notional, levels=sell_levels
+        )
+        self.sells_remaining = len(sells)
         if sells:
             log.info("buy side vetoed; placing %d eligible sell quotes", len(sells))
             self._place_batch(

@@ -618,12 +618,20 @@ def test_cross_sectional_momentum_coinbase(
         assert r.details["strategy"] == "cross_sectional_momentum"
     plans = list(session.scalars(select(Plan)))
     assert plans, "expected at least one proposed plan"
+    cash_left = equity
+    fee_rate = Decimal("0.0061")
     for plan in plans:
         notional = abs(float(plan.target_weight) - 0.0) * float(equity)
-        expected = (Decimal(str(notional)) * Decimal("0.0061") * 2).quantize(
-            Decimal("1e-18")
-        )
+        # Buys are capped against cash not already committed by earlier plans.
+        capped = min(Decimal(str(notional)), cash_left / (1 + fee_rate))
+        expected = (capped * fee_rate * 2).quantize(Decimal("1e-18"))
         assert plan.est_fees == expected
+        order = plan.entry_orders[0]
+        cash_left -= (
+            Decimal(str(order["price"]))
+            * Decimal(str(order["quantity"]))
+            * (1 + fee_rate)
+        )
 
 
 def _synthetic_daily_closes(

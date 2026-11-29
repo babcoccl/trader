@@ -456,12 +456,30 @@ def run(
                 reason=reason_text,
             )
             if plan is not None:
+                # check_plan reads target_weight as an account weight; convert
+                # the directional target back so isolated ping-pong capital
+                # still counts toward the account-level exposure checks.
+                if equity > 0:
+                    plan.target_weight = Decimal(
+                        str(portfolio.weights.get(symbol, 0.0))
+                    ) + (Decimal(str(target)) - Decimal(str(current))) * (
+                        directional_equity / equity
+                    )
                 verdict = risk_engine.check_plan(plan, portfolio, limits, risk_state)
                 if verdict.ok:
                     plan.decision_id = decision.id
                     session.add(plan)
                     session.flush()
                     approval.maybe_auto_approve(session, plan, clock)
+                    if plan.side == "buy":
+                        e = plan.entry_orders[0]
+                        fee_rate = Decimal(str(cost.taker_fee + cost.slippage))
+                        spent = (
+                            Decimal(str(e["price"]))
+                            * Decimal(str(e["quantity"]))
+                            * (1 + fee_rate)
+                        )
+                        cash_usd = max(Decimal("0"), cash_usd - spent)
                 else:
                     decision.action = "blocked"
                     decision.reason = (

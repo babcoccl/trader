@@ -447,7 +447,13 @@ def compute_status(session: Session, clock: Clock, mode: str) -> SubsidySnapshot
 
 
 def _ping_pong_inventory(session: Session, mode: str) -> Decimal:
-    """Net BTC quantity held by ping_pong fills (all time, ``mode`` only)."""
+    """Net BTC quantity held by ping_pong fills (all time, ``mode`` only).
+
+    Fills walk in chronological order with the running balance clamped at
+    zero: an outside sale (a manual Flatten, a trend exit) can liquidate
+    BTC a later ping-pong sell was counted against, and the negative carry
+    must not eat the next buy. The result never exceeds the account's
+    actual BTC balance."""
     rows = session.execute(
         select(Order.side, Fill.quantity)
         .join(Order, Fill.order_id == Order.id)
@@ -458,8 +464,49 @@ def _ping_pong_inventory(session: Session, mode: str) -> Decimal:
             Order.symbol == SYMBOL,
             Plan.sleeve == SLEEVE,
         )
+        .order_by(Fill.time, Fill.id)
     ).all()
-    return sum((qty if side == "buy" else -qty for side, qty in rows), Decimal("0"))
+    running = Decimal("0")
+    for side, qty in rows:
+        running = max(Decimal("0"), running + (qty if side == "buy" else -qty))
+    held = accounting.positions(session, mode).get(ASSET, Decimal("0"))
+    return min(running, held)
+
+
+@dataclass(frozen=True)
+class PingPongAllocation:
+    """Capital the ping-pong sleeve owns: its BTC plus the USD budget kept
+    back for its buy side. Everything else is the directional book's."""
+
+    btc_qty: Decimal
+    btc_usd: Decimal
+    reserved_usd: Decimal
+    total_budget_usd: Decimal
+
+
+def ping_pong_allocation(
+    session: Session, mode: str, btc_price: Decimal
+) -> PingPongAllocation:
+    """The sleeve's share of the account; all zeros while it is disabled.
+
+    The sleeve budget covers both grid sides: ``2 * order_levels *
+    order_notional_usd``. ``reserved_usd`` is the cash the grid can still
+    spend (budget minus the BTC it already holds), capped to free cash."""
+    overrides = load_runtime_overrides(session)
+    if not overrides.subsidy_enabled:
+        return PingPongAllocation(
+            Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")
+        )
+    btc_qty = _ping_pong_inventory(session, mode)
+    btc_usd = _q(btc_qty * btc_price)
+    total_budget = _q(
+        2 * overrides.subsidy_order_levels * overrides.subsidy_order_notional_usd
+    )
+    reserved = min(
+        max(Decimal("0"), total_budget - btc_usd),
+        max(Decimal("0"), accounting.cash(session, mode)),
+    )
+    return PingPongAllocation(btc_qty, btc_usd, reserved, total_budget)
 
 
 def _latest_closes(session: Session) -> dict[str, Decimal]:

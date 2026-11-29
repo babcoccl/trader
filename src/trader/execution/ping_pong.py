@@ -410,7 +410,11 @@ class PingPongWorker:
             else Decimal(str(BITSTAMP.maker_fee))
         )
         cash = accounting.cash(session, mode)
-        btc = accounting.positions(session, mode).get(subsidy.ASSET, Decimal("0"))
+        # The sleeve sells only its own BTC and spends only its reserved USD
+        # budget; directional holdings are untouchable.
+        alloc = subsidy.ping_pong_allocation(session, mode, ask)
+        btc = alloc.btc_qty
+        buy_budget = alloc.reserved_usd
         min_notional = subsidy.MIN_ORDER_NOTIONAL[mode]
 
         # Auto-seed (spec W1.3g): a fresh sell ladder with too little BTC
@@ -434,7 +438,12 @@ class PingPongWorker:
             )
             shortfall_usd = target_seed_usd - btc * bid
             price = _round_down(bid, asset.tick)
-            notional = min(shortfall_usd, remaining_budget, cash / (1 + fee_rate))
+            notional = min(
+                shortfall_usd,
+                remaining_budget,
+                cash / (1 + fee_rate),
+                buy_budget,
+            )
             quantity = (
                 _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
             )
@@ -468,6 +477,7 @@ class PingPongWorker:
                 overrides.subsidy_order_notional_usd,
                 remaining_budget,
                 cash / (1 + fee_rate),
+                buy_budget,
             )
             quantity = (
                 _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
@@ -478,6 +488,7 @@ class PingPongWorker:
             notional = _q(quantity * price)
             cash -= notional * (1 + fee_rate)
             remaining_budget -= notional
+            buy_budget -= notional
         entries += self._sell_entries(
             overrides, remaining_budget, btc, ask, asset, min_notional
         )

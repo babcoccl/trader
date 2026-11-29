@@ -938,3 +938,21 @@ def test_ping_pong_inventory_chronological_clamp(session, monkeypatch) -> None:
     # with it the post-flatten buy counts again: 0.001.
     assert inventory == Decimal("0.001")
     assert inventory <= accounting.positions(session, "paper")["BTC"]
+
+
+def test_ping_pong_allocation_zero_on_non_coinbase(
+    session: Session, monkeypatch
+) -> None:
+    """On a non-Coinbase venue the sleeve isolates nothing."""
+    _enable(monkeypatch, TRADER_VENUE="bitstamp")
+    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60000"))
+    assert alloc.btc_qty == 0
+    assert alloc.btc_usd == 0
+    assert alloc.reserved_usd == 0
+    assert alloc.total_budget_usd == 0
+
+
+def test_ping_pong_allocation_budget_on_coinbase(session: Session, monkeypatch) -> None:
+    _enable(monkeypatch)
+    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60000"))
+    assert alloc.total_budget_usd == Decimal("1000")

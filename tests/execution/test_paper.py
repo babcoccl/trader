@@ -1105,3 +1105,45 @@ def test_symbol_rules_come_from_assets(session: Session) -> None:
     assert xrp.tick == Decimal("0.00001") and xrp.lot == Decimal("0.00000001")
     assert btc.tick == Decimal("0.01") and btc.lot == Decimal("0.00000001")
     assert sol.min_notional == Decimal("10")
+
+
+def test_repriced_buy_capped_at_cash_minus_reserve(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A buy limit repriced +2% is clamped so cost + fee never spends the
+    ping-pong reserve."""
+    from trader.core.config import get_settings
+    from trader.strategy import subsidy
+
+    monkeypatch.setenv("TRADER_VENUE", "coinbase")
+    monkeypatch.setenv("TRADER_SUBSIDY_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        _balances(session, USD="10000")
+        plan = _plan(
+            session,
+            entry_orders=[{"type": "limit", "price": "60000", "quantity": "0.15"}],
+        )
+        _executor(session).tick()
+        first = _orders(session, plan)[0]
+        _candle(
+            session,
+            "BTC-USD",
+            _next_candle(first.created_at),
+            "61200",
+            "61200",
+            "61200",
+            "61200",
+        )
+        _executor(session).tick()
+        orders = _orders(session, plan)
+        assert orders[0].status == "cancelled"
+        assert len(orders) == 2
+        new = orders[1]
+        alloc = subsidy.ping_pong_allocation(session, "paper", new.price)
+        available = Decimal("10000") - alloc.reserved_usd
+        # BITSTAMP cost: taker 0.004 + slippage 0.0001.
+        assert new.quantity * new.price * Decimal("1.0041") <= available
+        assert Decimal("0") < new.quantity < Decimal("0.15")
+    finally:
+        get_settings.cache_clear()

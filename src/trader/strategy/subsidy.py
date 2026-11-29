@@ -493,7 +493,9 @@ def ping_pong_allocation(
     order_notional_usd``. ``reserved_usd`` is the cash the grid can still
     spend (budget minus the BTC it already holds), capped to free cash."""
     overrides = load_runtime_overrides(session)
-    if not overrides.subsidy_enabled:
+    if not overrides.subsidy_enabled or get_settings().venue != "coinbase":
+        # The sleeve only exists on Coinbase; on any other venue nothing is
+        # isolated and no directional cash is reserved.
         return PingPongAllocation(
             Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")
         )

@@ -439,22 +439,32 @@ def run(
                 reason_text = _regime_leg_reason(
                     symbol, a["regime"].trend, target, settings
                 )
-            plan = builder.build(
-                symbol,
-                target,
-                current,
-                directional_equity,
-                plan_price,
-                a["vol"],
-                cost,
-                clock,
-                rules_positive=a["k"],
-                tick=ASSETS[symbol].tick,
-                lot=ASSETS[symbol].lot,
-                band=band,
-                cash_usd=cash_usd,
-                reason=reason_text,
-            )
+            plan = None
+            if target > current and (directional_equity <= 0 or cash_usd <= 0):
+                # No directional capital left: a buy would size at zero.
+                pass
+            else:
+                plan = builder.build(
+                    symbol,
+                    target,
+                    current,
+                    directional_equity,
+                    plan_price,
+                    a["vol"],
+                    cost,
+                    clock,
+                    rules_positive=a["k"],
+                    tick=ASSETS[symbol].tick,
+                    lot=ASSETS[symbol].lot,
+                    band=band,
+                    cash_usd=cash_usd,
+                    reason=reason_text,
+                )
+            if plan is not None and any(
+                Decimal(str(o.get("quantity", "0"))) <= 0 for o in plan.entry_orders
+            ):
+                # Never queue an empty order for approval.
+                plan = None
             if plan is not None:
                 # check_plan reads target_weight as an account weight; convert
                 # the directional target back so isolated ping-pong capital

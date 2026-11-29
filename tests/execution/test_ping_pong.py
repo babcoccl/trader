@@ -892,3 +892,22 @@ def test_disabled_places_nothing(session: Session, monkeypatch) -> None:
     # Counters stay uninitialized while the sleeve is disabled.
     assert worker.buys_remaining is None
     assert worker.sells_remaining is None
+
+
+def test_grid_buy_fees_stay_inside_reserve(session: Session, monkeypatch) -> None:
+    """A grid buy is trimmed so notional + maker fee never exceeds the
+    sleeve's remaining reserve."""
+    clock = _active(session, monkeypatch, btc=Decimal("0.0125"))
+    bbo: dict[str, tuple[Decimal, Decimal]] = {
+        "quote": (Decimal("59990"), Decimal("60010"))
+    }
+    worker = _worker(bbo, clock)
+    adapter = _adapter(session, clock)
+
+    worker.tick(session, adapter, clock, "paper")
+
+    buys = [o for o in _open(session) if o.side == "buy"]
+    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60010"))
+    spent = sum(o.price * o.quantity * Decimal("1.003") for o in buys)
+    assert len(buys) == 1
+    assert spent <= alloc.reserved_usd

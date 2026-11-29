@@ -376,6 +376,19 @@ class Executor:
             )
             if now > _approved_at(plan) + LIMIT_TTL:
                 remaining = self._cancel_for_replace(session, adapter, order, now)
+                if order.side == "buy" and remaining > 0:
+                    # Market conversion happens at an unknown fill price;
+                    # clamp against the newest close so the buy cannot
+                    # spend the ping-pong reserve.
+                    candle = _newest_candle(session, order.symbol)
+                    est = (
+                        candle.close
+                        if candle is not None
+                        else (order.price or Decimal(0))
+                    )
+                    remaining = self._cap_buy_qty(
+                        session, adapter, order, est, remaining
+                    )
                 if not maker_only and remaining > 0:
                     adapter.place(
                         self._new_order(
@@ -397,6 +410,11 @@ class Executor:
                         adapter.symbol_rules(order.symbol).tick,
                         rounding=ROUND_DOWN,
                     )
+                    remaining = self._cap_buy_qty(
+                        session, adapter, order, price, remaining
+                    )
+                    if remaining <= 0:
+                        continue
                     adapter.place(
                         self._new_order(
                             session,
@@ -502,6 +520,32 @@ class Executor:
         if price is None or remaining * price < rules.min_notional:
             return Decimal(0)
         return remaining
+
+    def _cap_buy_qty(
+        self,
+        session: Session,
+        adapter: ExecutionAdapter,
+        order: Order,
+        price: Decimal,
+        qty: Decimal,
+    ) -> Decimal:
+        """Clamp a directional buy's quantity so its cost plus fees stays
+        inside ``cash - ping_pong reserve``; zero when nothing fits."""
+        alloc = subsidy.ping_pong_allocation(session, order.mode, price)
+        available = max(
+            Decimal("0"),
+            accounting.cash(session, order.mode) - alloc.reserved_usd,
+        )
+        fee = Decimal(str(self._cost.taker_fee + self._cost.slippage))
+        if qty * price * (1 + fee) <= available:
+            return qty
+        if price <= 0:
+            return Decimal(0)
+        rules = adapter.symbol_rules(order.symbol)
+        capped = (available / ((1 + fee) * price)).quantize(
+            rules.lot, rounding=ROUND_DOWN
+        )
+        return capped if capped * price >= rules.min_notional else Decimal(0)
 
     def _sellable(
         self,

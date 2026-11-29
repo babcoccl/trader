@@ -616,8 +616,8 @@ def test_cross_sectional_momentum_coinbase(
     assert len(rows) == 2
     for r in rows:
         assert r.details["strategy"] == "cross_sectional_momentum"
-    plans = list(session.scalars(select(Plan)))
-    assert plans, "expected at least one proposed plan"
+    plans = list(session.scalars(select(Plan).order_by(Plan.id)))
+    assert len(plans) >= 2, "expected multiple buy plans to share the cash cap"
     cash_left = equity
     fee_rate = Decimal("0.0061")
     for plan in plans:
@@ -1012,3 +1012,20 @@ def test_disabled_subsidy_matches_prior_behavior(
     ).one()
     order = plan.entry_orders[0]
     assert Decimal(order["quantity"]) > Decimal("0.05")
+
+
+def test_fully_reserved_account_queues_no_buys(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """reserved_usd == cash: directional_equity is 0, so a positive target
+    must not queue an empty buy."""
+    from trader.ledger import accounting
+
+    accounting.deposit(session, "paper", Decimal("1000"), FrozenClock(NOW_T))
+    session.commit()
+    portfolio = accounting.portfolio_view(
+        session, "paper", {"BTC-USD": Decimal("60000")}
+    )
+    _isolation_run(session, monkeypatch, UP, portfolio)
+    pending = select(Plan).where(Plan.status != "completed")
+    assert session.scalars(pending).all() == []

@@ -442,7 +442,7 @@ class PingPongWorker:
                 shortfall_usd,
                 remaining_budget,
                 cash / (1 + fee_rate),
-                buy_budget,
+                buy_budget / (1 + fee_rate),
             )
             quantity = (
                 _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
@@ -477,7 +477,8 @@ class PingPongWorker:
                 overrides.subsidy_order_notional_usd,
                 remaining_budget,
                 cash / (1 + fee_rate),
-                buy_budget,
+                # The fill's fee also draws on the sleeve reserve.
+                buy_budget / (1 + fee_rate),
             )
             quantity = (
                 _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
@@ -488,7 +489,7 @@ class PingPongWorker:
             notional = _q(quantity * price)
             cash -= notional * (1 + fee_rate)
             remaining_budget -= notional
-            buy_budget -= notional
+            buy_budget -= notional * (1 + fee_rate)
         sells = self._sell_entries(
             overrides, remaining_budget, btc, ask, asset, min_notional
         )

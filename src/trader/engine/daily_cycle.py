@@ -440,9 +440,10 @@ def run(
                     symbol, a["regime"].trend, target, settings
                 )
             plan = None
+            skip_reason = None
             if target > current and (directional_equity <= 0 or cash_usd <= 0):
                 # No directional capital left: a buy would size at zero.
-                pass
+                skip_reason = "cash_reserved"
             else:
                 plan = builder.build(
                     symbol,
@@ -465,7 +466,14 @@ def run(
             ):
                 # Never queue an empty order for approval.
                 plan = None
-            if plan is not None:
+                skip_reason = "zero_quantity"
+            if plan is None:
+                # A skipped buy is not a proposal: mark it blocked so
+                # needs_retry keeps the day open like any vetoed trade.
+                decision.action = "blocked"
+                decision.reason = f"{reason} Skipped: {skip_reason}."
+                session.flush()
+            else:
                 # check_plan reads target_weight as an account weight; convert
                 # the directional target back so isolated ping-pong capital
                 # still counts toward the account-level exposure checks.

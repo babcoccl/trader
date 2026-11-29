@@ -1026,6 +1026,10 @@ def test_fully_reserved_account_queues_no_buys(
     portfolio = accounting.portfolio_view(
         session, "paper", {"BTC-USD": Decimal("60000")}
     )
-    _isolation_run(session, monkeypatch, UP, portfolio)
+    rows = _isolation_run(session, monkeypatch, UP, portfolio)
     pending = select(Plan).where(Plan.status != "completed")
     assert session.scalars(pending).all() == []
+    # Skipped buys are not proposals: the day stays open for retry.
+    assert all(r.action == "blocked" for r in rows)
+    assert all("cash_reserved" in r.reason for r in rows)
+    assert daily_cycle.needs_retry(session, FrozenClock(NOW_T + timedelta(minutes=5)))

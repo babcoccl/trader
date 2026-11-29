@@ -387,7 +387,7 @@ class Executor:
                         else (order.price or Decimal(0))
                     )
                     remaining = self._cap_buy_qty(
-                        session, adapter, order, est, remaining
+                        session, adapter, order, est, remaining, market=True
                     )
                 if not maker_only and remaining > 0:
                     adapter.place(
@@ -528,15 +528,27 @@ class Executor:
         order: Order,
         price: Decimal,
         qty: Decimal,
+        market: bool = False,
     ) -> Decimal:
         """Clamp a directional buy's quantity so its cost plus fees stays
         inside ``cash - ping_pong reserve``; zero when nothing fits."""
-        btc_close = _latest_prices(session).get(subsidy.SYMBOL) or Decimal("0")
+        btc_close = _latest_prices(session).get(subsidy.SYMBOL)
+        if btc_close is None:
+            btc_close = session.scalar(
+                select(Candle.close)
+                .where(Candle.symbol == subsidy.SYMBOL, Candle.interval == "1d")
+                .order_by(Candle.open_time.desc())
+                .limit(1)
+            ) or Decimal("0")
         alloc = subsidy.ping_pong_allocation(session, order.mode, btc_close)
         available = max(
             Decimal("0"),
             accounting.cash(session, order.mode) - alloc.reserved_usd,
         )
+        if market:
+            # A market fill lands at an unknown price: budget as if it
+            # slipped 1% up so the reserve stays untouched.
+            price = price * Decimal("1.01")
         fee = Decimal(str(self._cost.taker_fee + self._cost.slippage))
         if qty * price * (1 + fee) <= available:
             return qty

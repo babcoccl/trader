@@ -185,6 +185,7 @@ def funding_downtrend_weights(
     max_weight: float = 0.25,
     assets: list[str] | None = None,
     gate_column: str | None = None,
+    sma_periods: tuple[int, ...] = (50, 100, 200),
 ) -> pd.DataFrame:
     """Hold ``max_weight`` per asset in BTC/ETH downtrends with soft funding.
 
@@ -195,7 +196,8 @@ def funding_downtrend_weights(
     ``funding_window_days`` rolling mean against a ``funding_zscore_lookback``
     rolling mean/std is below it. ``gate_column`` picks which column's rule
     count gates entries; the default is the first column (BTC in Check 1
-    ordering).
+    ordering). ``sma_periods`` picks which SMA trio the gate's rule count
+    uses; callers pick it to match their regime labels.
     """
     # The engine loads rates as Decimal; strategy math is float.
     funding = funding.astype(float)
@@ -203,7 +205,7 @@ def funding_downtrend_weights(
     cols = [f"{a}-USD" for a in symbols if f"{a}-USD" in closes.columns]
     gate_col = gate_column or (cols[0] if cols else None)
     gate = (
-        gate_col is not None and rules_on(closes[gate_col]) <= max_rules
+        gate_col is not None and rules_on(closes[gate_col], sma_periods) <= max_rules
         if cols
         else pd.Series(False, index=closes.index)
     )
@@ -305,7 +307,9 @@ def regime_composite_weights(
             w.loc[(labels == "mixed") & (dip == 1.0), s] = dip_weight
     # mixed_mode == "cash": leave 0
     if downtrend_mode == "funding" and funding is not None:
-        fd = funding_downtrend_weights(closes, funding, gate_column=btc)
+        fd = funding_downtrend_weights(
+            closes, funding, gate_column=btc, sma_periods=sma_periods
+        )
         w.loc[labels == "downtrend"] = fd.loc[labels == "downtrend"]
     # Spot account: never target more than the account. Several dip or
     # funding sleeves firing together can sum above 1; scale the day down.

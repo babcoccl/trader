@@ -207,3 +207,48 @@ def test_allowed_per_trend_and_sideways() -> None:
         max_weight=0.25,
     )
     assert sleeves.allowed(partial, None) is False
+
+
+def _fixture_closes() -> pd.DataFrame:
+    df = pd.read_csv(
+        os.path.join(FIXTURES, "btc_eth_daily.csv"), parse_dates=["date"]
+    ).set_index("date")
+    return df[["BTC-USD_close", "ETH-USD_close"]].rename(
+        columns={"BTC-USD_close": "BTC-USD", "ETH-USD_close": "ETH-USD"}
+    )
+
+
+def test_regime_composite_single_source() -> None:
+    """The backtester and the daily cycle call the exact same function."""
+    from trader.backtest import sleeves as bt_sleeves
+
+    assert bt_sleeves.regime_composite_weights is sleeves.regime_composite_weights
+    closes = _fixture_closes()
+    pd.testing.assert_frame_equal(
+        bt_sleeves.regime_composite_weights(closes, downtrend_mode="cash"),
+        sleeves.regime_composite_weights(closes, downtrend_mode="cash"),
+    )
+
+
+def test_regime_composite_is_causal() -> None:
+    """The weight on day D uses only closes through D: truncating the frame
+    changes nothing on the days that remain."""
+    closes = _fixture_closes()
+    full = sleeves.regime_composite_weights(closes, downtrend_mode="cash")
+    cut = len(closes) - 40
+    part = sleeves.regime_composite_weights(closes.iloc[:cut], downtrend_mode="cash")
+    pd.testing.assert_frame_equal(part, full.iloc[:cut])
+
+
+def test_dip_state_expires_after_hold_days() -> None:
+    """dip_hold_days=5: the dip state holds for five days, off on the sixth."""
+    rise = [100 * 1.0015**i for i in range(120)]
+    path = rise + [rise[-1] * 0.94] + [rise[-1]] * 10
+    close = pd.Series(
+        path, index=pd.date_range("2026-01-01", periods=len(path), freq="D")
+    )
+    state = sleeves._dip_state(close, dip_z=2.0, dip_hold_days=5)
+    assert state.iloc[119] == 0.0  # day before the shock
+    assert state.iloc[120] == 1.0  # the -2.5 sigma day itself
+    assert state.iloc[124] == 1.0  # last held day
+    assert state.iloc[125] == 0.0  # expired

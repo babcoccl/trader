@@ -26,7 +26,7 @@ from trader.core.clock import Clock
 from trader.core.config import get_settings
 from trader.data import candles as candles_mod
 from trader.data.sources.base import ASSETS, SYMBOLS
-from trader.ledger.models import Candle, Decision, Signal
+from trader.ledger.models import Candle, Decision, FundingRate, Signal
 from trader.plans import approval, builder
 from trader.risk import engine as risk_engine
 from trader.risk.limits import Limits
@@ -119,6 +119,23 @@ def needs_retry(session: Session, clock: Clock) -> bool:
 def _finite(x: float) -> float | None:
     """JSON details hold no NaN: it becomes null."""
     return x if x == x else None  # noqa: PLR0124 (NaN != NaN)
+
+
+def _load_daily_funding(session: Session, index: pd.Index) -> pd.DataFrame | None:
+    """Daily mean funding rate per symbol from ``funding_rates``.
+
+    ``None`` when the collector has stored nothing: the composite then
+    treats a downtrend as cash, matching the backtest's missing-data path.
+    """
+    rows = session.execute(
+        select(FundingRate.symbol, FundingRate.time, FundingRate.rate)
+    ).all()
+    if not rows:
+        return None
+    df = pd.DataFrame(rows, columns=["symbol", "date", "rate"])
+    df["rate"] = df["rate"].astype(float)
+    daily = df.groupby([df["date"].dt.floor("D"), "symbol"])["rate"].mean().unstack()
+    return daily.reindex(index).ffill()
 
 
 def run(
@@ -231,6 +248,39 @@ def run(
                     )
                 ]
                 for s, w in weights.items()
+            },
+        )
+    elif strategy == "regime_composite":
+        band = BAND
+        closes = pd.DataFrame({s: a["close"] for s, a in per_asset.items()})
+        # Stateless: the trailing window already ends at yesterday's close,
+        # so the last row carries dip_hold_days memory with no new tables.
+        funding = None
+        if settings.regime_downtrend_mode == "funding":
+            funding = _load_daily_funding(session, closes.index)
+        w = sleeves.regime_composite_weights(
+            closes,
+            funding,
+            vol_target=VOL_TARGET,
+            mixed_mode=settings.regime_mixed_mode,
+            downtrend_mode=settings.regime_downtrend_mode,
+            dip_z=settings.regime_dip_z,
+            dip_hold_days=settings.regime_dip_hold_days,
+            dip_weight=settings.regime_dip_weight,
+        )
+        weights = {s: float(w.iloc[-1][s]) for s in closes.columns}
+        combined = sleeves.Combined(
+            weights=weights,
+            parts={
+                s: [
+                    sleeves.SleevePart(
+                        name="regime_composite",
+                        allowed=True,
+                        proposed=weight,
+                        weight=weight,
+                    )
+                ]
+                for s, weight in weights.items()
             },
         )
     else:

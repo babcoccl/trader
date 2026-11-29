@@ -27,8 +27,16 @@ class Settings(BaseSettings):
     symbols: str = "BTC-USD,ETH-USD"
     # Strategy the daily cycle sizes: the default "trend" keeps the existing
     # 9-rule ensemble; "cross_sectional_momentum" is the validated Run 5
-    # strategy (spec W1.2a).
-    strategy: Literal["trend", "cross_sectional_momentum"] = "trend"
+    # strategy (spec W1.2a); "regime_composite" is the winning Check 1
+    # candidate (trend in uptrend, dip in mixed, cash in downtrend).
+    strategy: Literal["trend", "cross_sectional_momentum", "regime_composite"] = "trend"
+    # regime_composite knobs (Check 1 winner): vol_target 0.40 and the 0.20
+    # rebalance band reuse the trend strategy's constants.
+    regime_mixed_mode: Literal["dip", "trend", "cash"] = "dip"
+    regime_downtrend_mode: Literal["cash", "funding"] = "cash"
+    regime_dip_z: float = 2.0
+    regime_dip_hold_days: int = 5
+    regime_dip_weight: float = 0.25
     # Live venue credentials (spec 5.2); read-only until live_enabled.
     venue: Literal["bitstamp", "coinbase"] = "bitstamp"
     bitstamp_key: str = ""

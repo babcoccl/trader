@@ -11,6 +11,9 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+import pandas as pd
+
+from trader.strategy import ensemble, regime, rules, sizing
 from trader.strategy.regime import Regime
 
 ALL_TRENDS: frozenset[str] = frozenset({"uptrend", "mixed", "downtrend"})
@@ -121,12 +124,12 @@ def combine(
 
     weights: dict[str, float] = {}
     parts: dict[str, list[SleevePart]] = {}
-    for symbol, regime in regimes.items():
+    for symbol, rg in regimes.items():
         total = 0.0
         rows: list[SleevePart] = []
         for spec in active():
             proposed = proposals[spec.name].get(symbol, 0.0)
-            ok = allowed(spec, regime)
+            ok = allowed(spec, rg)
             if not ok or math.isnan(proposed) or proposed < 0:
                 weight = 0.0
             else:
@@ -154,3 +157,134 @@ def combine(
             for symbol, rows in parts.items()
         }
     return Combined(weights=weights, parts=parts)
+
+
+# Canonical regime-composite weights, shared by the backtester and the
+# daily cycle so the two can never drift. ``backtest.sleeves`` re-exports
+# these for backwards compatibility.
+
+
+def rules_on(
+    close: pd.Series, sma_periods: tuple[int, ...] = (50, 100, 200)
+) -> pd.Series:
+    """Count of the nine trend rules that are on, per day (0-9)."""
+    r = {f"sma{n}": rules.sma(close, n) for n in sma_periods}
+    r.update({f"momentum{n}": rules.momentum(close, n) for n in rules.MOMENTUM_PERIODS})
+    r.update({f"breakout{n}": rules.breakout(close, n) for n in rules.BREAKOUT_PERIODS})
+    return sum((v.fillna(0.0) for v in r.values()), pd.Series(0.0, index=close.index))
+
+
+def funding_downtrend_weights(
+    closes: pd.DataFrame,
+    funding: pd.DataFrame,
+    max_rules: int = 2,
+    funding_window_days: int = 7,
+    funding_threshold: float = 0.0,
+    funding_zscore: float | None = None,
+    funding_zscore_lookback: int = 30,
+    max_weight: float = 0.25,
+    assets: list[str] | None = None,
+) -> pd.DataFrame:
+    """Hold ``max_weight`` per asset in BTC/ETH downtrends with soft funding.
+
+    An asset is held on day D when the primary asset's rule count (day D,
+    applied at D+1 open by the engine) is at most ``max_rules`` and that
+    asset's rolling mean daily funding is below ``funding_threshold`` — or,
+    when ``funding_zscore`` is set, when the z-score of the
+    ``funding_window_days`` rolling mean against a ``funding_zscore_lookback``
+    rolling mean/std is below it.
+    """
+    symbols = assets or [c.split("-")[0] for c in closes.columns]
+    cols = [f"{a}-USD" for a in symbols if f"{a}-USD" in closes.columns]
+    gate = (
+        rules_on(closes[cols[0]]) <= max_rules
+        if cols
+        else pd.Series(False, index=closes.index)
+    )
+    w = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
+    for c in cols:
+        if c not in funding.columns:
+            continue
+        roll = funding[c].rolling(funding_window_days, min_periods=1).mean()
+        if funding_zscore is not None:
+            # Z-score of the signal-window mean vs a longer lookback window.
+            mean = (
+                funding[c]
+                .rolling(
+                    funding_zscore_lookback,
+                    min_periods=min(14, funding_zscore_lookback),
+                )
+                .mean()
+            )
+            std = funding[c].rolling(funding_zscore_lookback, min_periods=2).std()
+            ok = ((roll - mean) / std) < funding_zscore
+        else:
+            ok = roll < funding_threshold
+        w.loc[gate & ok.reindex(closes.index).fillna(False), c] = max_weight
+    return w
+
+
+def _dip_state(close: pd.Series, dip_z: float, dip_hold_days: int) -> pd.Series:
+    """1.0 for dip_hold_days after a Z-score < -dip_z dip, else 0.0."""
+    z = (close - close.rolling(20).mean()) / close.rolling(20).std()
+    state = pd.Series(0.0, index=close.index)
+    hold = 0
+    for i, zi in enumerate(z):
+        if pd.notna(zi) and zi < -dip_z:
+            hold = dip_hold_days
+        state.iloc[i] = 1.0 if hold > 0 else 0.0
+        hold = max(0, hold - 1)
+    return state
+
+
+def regime_composite_weights(
+    closes: pd.DataFrame,
+    funding: pd.DataFrame | None = None,
+    rule_set: str = "50_200",
+    vol_target: float = 0.40,
+    mixed_mode: str = "dip",
+    downtrend_mode: str = "funding",
+    dip_z: float = 2.0,
+    dip_hold_days: int = 5,
+    dip_weight: float = 0.25,
+) -> pd.DataFrame:
+    """Variant H/H+ composite: trend in uptrend, dip-buy or cash in mixed,
+    cash or funding carry in downtrend.
+
+    ``rule_set`` picks the SMA trio the regime counts: ``"50_200"`` uses
+    50/100/200-day means, ``"20_100"`` the faster 20/50/100 set. The last
+    row is the live target: callers that need stateless ``dip_hold_days``
+    tracking evaluate the whole trailing window and read it.
+    """
+    sma_periods = (50, 100, 200) if rule_set == "50_200" else (20, 50, 100)
+    btc = closes.columns[0]
+    on = rules_on(closes[btc], sma_periods)
+    labels = on.map(regime.trend)
+
+    trend_w = pd.DataFrame(index=closes.index, columns=closes.columns, dtype=float)
+    vols = {s: sizing.annual_vol(closes[s]) for s in closes.columns}
+    # Full signal/vol histories computed once in O(N), not per day.
+    sigs = {s: ensemble.signal(closes[s]) for s in closes.columns}
+    for day in closes.index:
+        if labels[day] != "uptrend" and mixed_mode != "trend":
+            trend_w.loc[day] = 0.0
+            continue
+        sig = {s: float(sigs[s][day]) for s in closes.columns}
+        trend_w.loc[day] = sizing.target_weights(
+            sig, {s: vols[s][day] for s in closes.columns}, vol_target
+        )
+    trend_w = trend_w.fillna(0.0)
+
+    w = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
+    w[labels == "uptrend"] = trend_w[labels == "uptrend"]
+    if mixed_mode == "trend":
+        w[labels == "mixed"] = trend_w[labels == "mixed"]
+    elif mixed_mode == "dip":
+        for s in closes.columns:
+            dip = _dip_state(closes[s], dip_z, dip_hold_days)
+            w.loc[(labels == "mixed") & (dip == 1.0), s] = dip_weight
+    # mixed_mode == "cash": leave 0
+    if downtrend_mode == "funding" and funding is not None:
+        fd = funding_downtrend_weights(closes, funding)
+        w.loc[labels == "downtrend"] = fd.loc[labels == "downtrend"]
+    return w

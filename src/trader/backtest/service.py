@@ -638,7 +638,17 @@ def _split_stats(
         for t in sells
         if t["size"] * t["price"] > 0
     ]
-    fees = sum(t["fee"] for t in trades)
+    # Fee drag normalized by NAV at each fill, not summed in raw equity
+    # units: a 10x-compounded run would otherwise report drag ~10x too big.
+    # NAV before a fill ≈ the previous bar's close equity; the first bar's
+    # fill approximates it as close equity plus that fill's fee.
+    lagged_nav = result.equity.shift(1)
+    fee_drag = 0.0
+    for t in trades:
+        nav = lagged_nav.get(t["date"])
+        if nav is None or pd.isna(nav) or nav <= 0:
+            nav = float(result.equity.loc[t["date"]]) + t["fee"]
+        fee_drag += t["fee"] / nav
     max_dd = stats.pop("maxdd")
     stats.update(
         {
@@ -648,7 +658,7 @@ def _split_stats(
             "trades_per_mo": len(trades) / (years * 12),
             "win_rate": wins / len(sells) if sells else 0.0,
             "avg_trade_bps": sum(bps) / len(bps) if bps else 0.0,
-            "fee_drag_yr": fees / years,
+            "fee_drag_yr": fee_drag / years,
         }
     )
     return stats

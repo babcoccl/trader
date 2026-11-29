@@ -91,9 +91,17 @@ def _benchmark(closes: pd.DataFrame, idx: pd.Index) -> pd.Series:
     return (frame / base).fillna(1.0).mean(axis=1)
 
 
-def execute_backtest(params: BacktestParams) -> BacktestResult:
+_WeightsCache = dict[
+    tuple[str, str, tuple[str, ...]], tuple[pd.DataFrame, pd.Series | None]
+]
+
+
+def execute_backtest(
+    params: BacktestParams,
+    weights_cache: _WeightsCache | None = None,
+) -> BacktestResult:
     if params.strategy_sleeve in CANDIDATE_PRESETS:
-        return _execute_candidate(params)
+        return _execute_candidate(params, weights_cache)
     if params.vol_target <= 0:
         raise ValueError(f"vol_target must be positive, got {params.vol_target}")
 
@@ -228,7 +236,7 @@ def execute_backtest(params: BacktestParams) -> BacktestResult:
         for day in result.equity.index
     ]
 
-    years = len(equity) / engine.ANN
+    years = _elapsed_years(equity.index)
     # Baseline is cash at the first open (normalized 1.0): the first fill can
     # trade at that open, so day-1 P&L belongs inside the CAGR.
     cagr = result.equity.iloc[-1] ** (1 / years) - 1
@@ -325,10 +333,13 @@ def _resample(bars: dict[str, pd.DataFrame], bar_tf: str) -> dict[str, pd.DataFr
     return {s: f.resample(rule).agg(agg).dropna() for s, f in bars.items()}
 
 
-_WEIGHTS_CACHE: dict[
-    tuple[str, str, tuple[str, ...], tuple[object, object, int, object, int]],
-    tuple[pd.DataFrame, pd.Series | None],
-] = {}
+def _elapsed_years(index: pd.Index) -> float:
+    """Years covered by an index: span plus one median bar, floored at a day."""
+    if len(index) < 2:
+        return 1 / engine.ANN
+    secs = float((index[-1] - index[0]).total_seconds())
+    secs += float(index.to_series().diff().dt.total_seconds().median())
+    return max(secs / (engine.ANN * 86400.0), 1 / engine.ANN)
 
 
 def _candidate_weights(
@@ -389,7 +400,10 @@ def _candidate_weights(
     raise ValueError(f"unknown candidate sleeve {sleeve!r}")
 
 
-def _execute_candidate(params: BacktestParams) -> BacktestResult:
+def _execute_candidate(
+    params: BacktestParams,
+    weights_cache: _WeightsCache | None = None,
+) -> BacktestResult:
     """Run one of the four contained candidate presets."""
     from trader.backtest.costs import tier_cost_model
 
@@ -442,26 +456,21 @@ def _execute_candidate(params: BacktestParams) -> BacktestResult:
             cast(pd.Timestamp, first).date(),
         ).isoformat()
         band = float(p.get("rebalance_band", 0.20))
-        # Signals/weights do not depend on the fee tier: cache per
-        # (sleeve, params, universe, data extent) so sweeps compute them
-        # once and a data refresh (appended rows) gets fresh signals.
+        # Signals/weights do not depend on the fee tier or rebalance band:
+        # a sweep passes one ephemeral cache so each (sleeve, params) is
+        # computed once and reused across tiers, then discarded.
+        key_params = {k: v for k, v in p.items() if k != "rebalance_band"}
         cache_key = (
             sleeve,
-            json.dumps(p, sort_keys=True, default=str),
+            json.dumps(key_params, sort_keys=True, default=str),
             tuple(available),
-            (
-                closes.index[0],
-                closes.index[-1],
-                len(closes),
-                funding_df.index[-1] if len(funding_df) else None,
-                len(funding_df),
-            ),
         )
-        if cache_key not in _WEIGHTS_CACHE:
-            _WEIGHTS_CACHE[cache_key] = _candidate_weights(
-                sleeve, p, closes, funding_df
-            )
-        weights, funding_pnl = _WEIGHTS_CACHE[cache_key]
+        if weights_cache is not None and cache_key in weights_cache:
+            weights, funding_pnl = weights_cache[cache_key]
+        else:
+            weights, funding_pnl = _candidate_weights(sleeve, p, closes, funding_df)
+            if weights_cache is not None:
+                weights_cache[cache_key] = (weights, funding_pnl)
 
         result = engine.run_weights(
             opens, closes, weights, cost, band=band, start=start, end=params.end_date
@@ -615,15 +624,7 @@ def _split_stats(
     # stats() derives periods-per-year from the index spacing, so daily and
     # intraday series share one elapsed-time clock.
     stats = result.stats(start=start, end=end)
-    years = max(
-        (
-            result.equity.loc[start:end].index[-1]
-            - result.equity.loc[start:end].index[0]
-        ).total_seconds()
-        / (365.25 * 86400),
-        # Floor at one day: a single-day split still covers a day of fills.
-        1 / 365.25,
-    )
+    years = _elapsed_years(result.equity.loc[start:end].index)
     trades = [
         t
         for t in result.trades
@@ -766,10 +767,7 @@ def _compact(
 
     if combined is not None:
         combo, _ = combined
-        years = max(
-            (combo.index[-1] - combo.index[0]).total_seconds() / (365.25 * 86400),
-            1 / 365.25,
-        )
+        years = _elapsed_years(combo.index)
         combo_stats = {
             "cagr": float(combo.iloc[-1] ** (1 / years) - 1) if years > 0 else 0.0,
             "max_dd": float((combo / combo.cummax() - 1).min()),
@@ -866,7 +864,7 @@ def _wrap_result(
     compact = _compact(params, result, closes, combined, tier, data_status)
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)
-    years = max(len(equity) / engine.ANN, 1e-9)
+    years = _elapsed_years(equity.index)
     points = (
         [
             BacktestPoint(

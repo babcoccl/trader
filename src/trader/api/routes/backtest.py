@@ -57,6 +57,9 @@ def backtest_presets() -> BacktestPresetsOut:
 def _run_sweep(params: BacktestSweepParams) -> BacktestSweepResult:
     strategies = params.strategies or list(CANDIDATE_PRESETS)
     rows: list[dict[str, Any]] = []
+    # Ephemeral weight cache: lives for one sweep call only, so a data
+    # refresh between sweeps always recomputes and memory doesn't grow.
+    weights_cache: dict[tuple[str, str, tuple[str, ...]], Any] = {}
     for sleeve in strategies:
         if sleeve not in CANDIDATE_PRESETS:
             raise ValueError(f"unknown strategy {sleeve!r}")
@@ -73,7 +76,7 @@ def _run_sweep(params: BacktestSweepParams) -> BacktestSweepResult:
                 }
             )
             try:
-                result = execute_backtest(run_params)
+                result = execute_backtest(run_params, weights_cache=weights_cache)
             except ValueError as exc:
                 rows.append(
                     {

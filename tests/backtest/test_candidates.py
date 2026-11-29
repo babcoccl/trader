@@ -231,7 +231,54 @@ def test_intraday_stats_share_daily_clock() -> None:
     )
     stats = res.stats()
     assert stats["cagr"] == pytest.approx(1.0002**2190 - 1, rel=0.01)
-    assert 0.9 < (2190 / 2190) <= 1.0  # ~1 year, not 6
+    # Net CAGR card, full split and blend all use the same elapsed clock.
+    full = service._split_stats(res, 1.0, None, None)
+    assert full["cagr"] == pytest.approx(stats["cagr"], rel=1e-9)
+
+
+def test_gapped_hourly_sharpe_clock() -> None:
+    """Gapped 1h series: Sharpe uses n_returns/elapsed, not 8760/yr."""
+    a = pd.date_range("2024-01-01", periods=1000, freq="1h")
+    b = pd.date_range("2024-03-01", periods=1000, freq="1h")  # ~7-week gap
+    idx = a.append(b)
+    rng = np.random.default_rng(0)
+    equity = pd.Series(np.exp(np.cumsum(rng.normal(0.0004, 0.01, 2000))), index=idx)
+    res = engine.BacktestResult(
+        equity=equity,
+        weights=pd.DataFrame(index=idx),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+    )
+    stats = res.stats()
+    ret = equity.pct_change().dropna()
+    elapsed_years = (idx[-1] - idx[0]).total_seconds() / (365.0 * 86400.0)
+    ppy = len(ret) / elapsed_years
+    assert stats["sharpe"] == pytest.approx(
+        ret.mean() / ret.std() * np.sqrt(ppy), rel=1e-9
+    )
+    # Observation rate (~82% of 8760) must show up, not the calendar rate.
+    assert ppy < 8760.0 * 0.9
+
+
+def test_no_stale_weights_across_calls(monkeypatch) -> None:
+    """Mutated funding data must change the next run — no cross-call cache."""
+    funding_a = service.load_funding(service.FUNDING_CSV)
+    if funding_a is None:
+        pytest.skip("funding CSV not present")
+
+    def run() -> dict:
+        return service.execute_backtest(
+            _params(
+                strategy_sleeve="trend_long_short_fut",
+                params={"include_funding_pnl": True},
+            )
+        ).compact_summary
+
+    first = run()
+    funding_b = -funding_a * 100.0
+    monkeypatch.setattr(service, "load_funding", lambda *_a, **_k: funding_b)
+    second = run()
+    assert first["splits"]["full"]["cagr"] != second["splits"]["full"]["cagr"]
 
 
 def test_combine_trend_intraday() -> None:
@@ -265,21 +312,26 @@ def test_fetch_clock_freezes_window_end() -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    captured = {}
+    requested_ends: list[int] = []
 
     def fake_get(url: str):
-        captured["url"] = url
-        return {"result": []}
+        start = int(url.split("start_timestamp=")[1].split("&")[0])
+        requested_ends.append(int(url.split("end_timestamp=")[1]))
+        # A full page of 8h rows keeps the pagination loop advancing.
+        return {
+            "result": [
+                {"timestamp": start + i * 3_600_000, "interest_8h": "0.0001"}
+                for i in range(90)
+            ]
+        }
 
     mod._get = fake_get
-    clock = FrozenClock(pd.Timestamp("2024-03-01", tz="UTC").to_pydatetime())
-    rows = mod.fetch_funding("BTC-PERPETUAL", clock=clock)
-    # Empty response ends the loop on first call
-    assert rows == {}
-    end_ms = int(clock.now().timestamp() * 1000)
-    start_ms = int(mod.INTRADAY_START.timestamp() * 1000)
-    first_end = min(start_ms + mod.FUNDING_CHUNK_MS, end_ms)
-    assert f"end_timestamp={first_end}" in captured["url"]
+    mod.time.sleep = lambda *_a, **_k: None
+    frozen = pd.Timestamp("2025-06-01T00:00:00Z")
+    clock = FrozenClock(frozen.to_pydatetime())
+    mod.fetch_funding("BTC-PERPETUAL", clock=clock)
+    # The loop must page all the way to the frozen end, not wall time.
+    assert requested_ends[-1] == int(frozen.timestamp() * 1000)
 
 
 @pytest.fixture()

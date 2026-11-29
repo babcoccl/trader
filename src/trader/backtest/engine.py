@@ -83,20 +83,25 @@ class BacktestResult:
         e = self.equity.loc[start:end]
         t = self.turnover.loc[start:end]
         x = self.exposure.loc[start:end]
-        ppy = float(ANN)
-        if len(e) > 1:
-            step_secs = float(e.index.to_series().diff().dt.total_seconds().median())
-            if math.isfinite(step_secs) and step_secs > 0.0:
-                ppy = ANN * 86400.0 / step_secs
-        elapsed_years = (
-            (e.index[-1] - e.index[0]).total_seconds()
-            + (
-                e.index.to_series().diff().dt.total_seconds().median()
-                if len(e) > 1
-                else 0.0
-            )
-        ) / (ANN * 86400.0)
-        years = elapsed_years if elapsed_years > 0 else len(e) / ppy
+        n_ret = len(e) - 1
+        span_secs = (e.index[-1] - e.index[0]).total_seconds() if n_ret > 0 else 0.0
+        # Sharpe/vol clock: actual observation rate over the span, so gapped
+        # intraday series don't pretend every expected bar exists.
+        ppy = (
+            n_ret * ANN * 86400.0 / span_secs
+            if span_secs > 0 and n_ret >= 2
+            else float(ANN)
+        )
+        # CAGR/turnover clock: span plus one median bar so the final bar's
+        # own duration counts. Uniform daily data yields len/365 exactly.
+        step_secs = (
+            float(e.index.to_series().diff().dt.total_seconds().median())
+            if n_ret > 0
+            else 0.0
+        )
+        years = (span_secs + step_secs) / (ANN * 86400.0)
+        if not (years > 0):
+            years = len(e) / ppy
         ret = e.pct_change().dropna()
         return {
             "cagr": (e.iloc[-1] / e.iloc[0]) ** (1 / years) - 1,

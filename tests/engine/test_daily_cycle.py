@@ -736,3 +736,19 @@ def test_regime_composite_downtrend_target_zero(
     for r in rows:
         assert float(r.target_weight) == 0.0
         assert expected[r.symbol] == 0.0
+
+
+def test_regime_composite_dip_plan_rationale(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dip-buy plan's rationale names the mixed-regime dip window, not
+    trend vol sizing."""
+    rise = [100 * 1.0015**i for i in range(239)]
+    path = rise + [rise[-1] * 0.94]
+    _regime_composite_run(session, monkeypatch, {"BTC-USD": path, "ETH-USD": path})
+    plans = list(session.scalars(select(Plan)))
+    assert plans, "expected a dip buy plan"
+    for plan in plans:
+        assert "mixed regime" in plan.rationale
+        assert "sigma dip" in plan.rationale
+        assert "volatility is" not in plan.rationale

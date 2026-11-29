@@ -194,6 +194,8 @@ def funding_downtrend_weights(
     ``funding_window_days`` rolling mean against a ``funding_zscore_lookback``
     rolling mean/std is below it.
     """
+    # The engine loads rates as Decimal; strategy math is float.
+    funding = funding.astype(float)
     symbols = assets or [c.split("-")[0] for c in closes.columns]
     cols = [f"{a}-USD" for a in symbols if f"{a}-USD" in closes.columns]
     gate = (
@@ -237,6 +239,17 @@ def _dip_state(close: pd.Series, dip_z: float, dip_hold_days: int) -> pd.Series:
     return state
 
 
+def _regime_column(closes: pd.DataFrame, regime_symbol: str) -> str:
+    """The column anchoring the regime: the asset whose base ticker matches
+    ``regime_symbol`` (``BTC`` matches ``BTC-USD`` or ``BTC/USD``,
+    case-insensitive). Falls back to the first column."""
+    want = regime_symbol.split("-")[0].split("/")[0].upper()
+    for c in closes.columns:
+        if c.split("-")[0].split("/")[0].upper() == want:
+            return c
+    return closes.columns[0]
+
+
 def regime_composite_weights(
     closes: pd.DataFrame,
     funding: pd.DataFrame | None = None,
@@ -247,17 +260,20 @@ def regime_composite_weights(
     dip_z: float = 2.0,
     dip_hold_days: int = 5,
     dip_weight: float = 0.25,
+    regime_symbol: str = "BTC",
 ) -> pd.DataFrame:
     """Variant H/H+ composite: trend in uptrend, dip-buy or cash in mixed,
     cash or funding carry in downtrend.
 
     ``rule_set`` picks the SMA trio the regime counts: ``"50_200"`` uses
-    50/100/200-day means, ``"20_100"`` the faster 20/50/100 set. The last
-    row is the live target: callers that need stateless ``dip_hold_days``
-    tracking evaluate the whole trailing window and read it.
+    50/100/200-day means, ``"20_100"`` the faster 20/50/100 set. The regime
+    is anchored on ``regime_symbol`` (BTC by default, matching Check 1),
+    not on column order. The last row is the live target: callers that
+    need stateless ``dip_hold_days`` tracking evaluate the whole trailing
+    window and read it.
     """
     sma_periods = (50, 100, 200) if rule_set == "50_200" else (20, 50, 100)
-    btc = closes.columns[0]
+    btc = _regime_column(closes, regime_symbol)
     on = rules_on(closes[btc], sma_periods)
     labels = on.map(regime.trend)
 

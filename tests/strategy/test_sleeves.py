@@ -265,3 +265,14 @@ def test_regime_composite_gross_capped_at_one() -> None:
     w = sleeves.regime_composite_weights(closes, downtrend_mode="cash")
     assert w.iloc[-1].sum() == pytest.approx(1.0)
     assert w.iloc[-1].tolist() == pytest.approx([0.20] * 5)
+
+
+def test_regime_composite_btc_anchor_not_column_order() -> None:
+    """The regime anchors on the BTC column, not on column order:
+    [ETH, BTC] yields the same weights as [BTC, ETH]."""
+    closes = _fixture_closes()
+    w1 = sleeves.regime_composite_weights(closes, downtrend_mode="cash")
+    w2 = sleeves.regime_composite_weights(
+        closes[["ETH-USD", "BTC-USD"]], downtrend_mode="cash"
+    )
+    pd.testing.assert_frame_equal(w1, w2[closes.columns])

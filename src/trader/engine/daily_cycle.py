@@ -133,11 +133,38 @@ def _load_daily_funding(session: Session, index: pd.Index) -> pd.DataFrame | Non
     if not rows:
         return None
     df = pd.DataFrame(rows, columns=["symbol", "date", "rate"])
-    df["rate"] = df["rate"].astype(float)
+    # Money stays Decimal in the engine; strategy/ converts to float.
     daily = df.groupby([df["date"].dt.floor("D"), "symbol"])["rate"].mean().unstack()
     # One stale day may repeat; longer gaps stay NaN so an expired funding
     # reading never looks like a fresh observation and still triggers buys.
     return daily.reindex(index).ffill(limit=1)
+
+
+def _regime_leg_reason(
+    symbol: str, trend: str, target: float, settings: Any
+) -> str | None:
+    """The rationale for a regime_composite plan, naming the leg that
+    produced the target — dip entry, funding carry, or regime exit to
+    cash. ``None`` for the trend leg: the builder's default rules/vol
+    sentence already says it."""
+    if trend == "mixed" and settings.regime_mixed_mode == "dip" and target > 0:
+        return (
+            f"{symbol} is in a mixed regime and a -{settings.regime_dip_z} "
+            f"sigma dip opened a {settings.regime_dip_hold_days}-day dip-buy "
+            f"window at a fixed {settings.regime_dip_weight:.0%} sleeve weight"
+        )
+    if (
+        trend == "downtrend"
+        and settings.regime_downtrend_mode == "funding"
+        and target > 0
+    ):
+        return (
+            f"{symbol} is in a downtrend with negative 7-day average "
+            "funding, held at a fixed 25% sleeve weight"
+        )
+    if target == 0:
+        return f"{symbol}'s {trend} regime targets cash"
+    return None
 
 
 def run(
@@ -370,6 +397,11 @@ def run(
         session.add(decision)
         session.flush()  # plan.decision_id needs the row id
         if action == "plan_proposed":
+            reason_text = None
+            if strategy == "regime_composite":
+                reason_text = _regime_leg_reason(
+                    symbol, a["regime"].trend, target, settings
+                )
             plan = builder.build(
                 symbol,
                 target,
@@ -384,6 +416,7 @@ def run(
                 lot=ASSETS[symbol].lot,
                 band=band,
                 cash_usd=cash_usd,
+                reason=reason_text,
             )
             if plan is not None:
                 verdict = risk_engine.check_plan(plan, portfolio, limits, risk_state)

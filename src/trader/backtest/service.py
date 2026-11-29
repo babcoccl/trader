@@ -355,7 +355,9 @@ def _candidate_weights(
         trend_long_short_fut_weights,
     )
 
-    funding = funding_df.reindex(closes.index).ffill()
+    # Same 1-day gap fill the daily engine uses: longer funding gaps stay
+    # NaN so stale rates can't read as fresh observations.
+    funding = funding_df.reindex(closes.index).ffill(limit=1)
     if sleeve == "funding_downtrend":
         return (
             funding_downtrend_weights(

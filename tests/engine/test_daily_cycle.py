@@ -624,3 +624,131 @@ def test_cross_sectional_momentum_coinbase(
             Decimal("1e-18")
         )
         assert plan.est_fees == expected
+
+
+def _synthetic_daily_closes(
+    session: Session, paths: dict[str, list[float]], end: datetime
+) -> None:
+    """Replace every daily candle with a synthetic close path per symbol.
+
+    ``end`` is the last candle's open_time (yesterday's daily close).
+    """
+    session.execute(delete(CandleRow))
+    days = len(next(iter(paths.values())))
+    candles = [
+        Candle(
+            symbol=symbol,
+            interval="1d",
+            open_time=end - timedelta(days=days - 1 - i),
+            open=p,
+            high=p,
+            low=p,
+            close=p,
+            volume=Decimal("0"),
+            source="fixture",
+        )
+        for symbol, closes in paths.items()
+        for i, c in enumerate(closes)
+        for p in [Decimal(str(round(c, 6)))]
+    ]
+    candles_mod.upsert(session, candles)
+    session.commit()
+
+
+def _regime_composite_run(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    paths: dict[str, list[float]],
+) -> list[Decision]:
+    """Run the daily cycle under TRADER_STRATEGY=regime_composite on
+    synthetic closes ending 2026-11-19; returns the decisions."""
+    from trader.core.config import get_settings
+
+    monkeypatch.setenv("TRADER_STRATEGY", "regime_composite")
+    get_settings.cache_clear()
+    end = datetime(2026, 11, 19, tzinfo=UTC)
+    _synthetic_daily_closes(session, paths, end)
+    clock = FrozenClock(end + timedelta(days=1, minutes=5))
+    _fresh_5m(session, clock.now())
+    try:
+        rows = daily_cycle.run(
+            session, clock, daily_cycle.CashOnlyPortfolio(Decimal("10000"))
+        )
+        session.commit()
+    finally:
+        get_settings.cache_clear()
+    return rows
+
+
+def _expected_regime_weights(
+    paths: dict[str, list[float]], end: datetime
+) -> dict[str, float]:
+    """The last row of the shared function on the same closes."""
+    from trader.strategy import sleeves
+
+    days = len(next(iter(paths.values())))
+    index = pd.date_range(end=end, periods=days, freq="D")
+    closes = pd.DataFrame({s: pd.Series(c, index=index) for s, c in paths.items()})
+    w = sleeves.regime_composite_weights(closes, downtrend_mode="cash")
+    return {s: float(w.iloc[-1][s]) for s in closes.columns}
+
+
+def test_regime_composite_uptrend_allocates_trend(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Uptrend (9 rules on): the composite allocates the trend weight."""
+    path = [100 * 1.004**i for i in range(240)]
+    paths = {"BTC-USD": path, "ETH-USD": path}
+    rows = _regime_composite_run(session, monkeypatch, paths)
+    expected = _expected_regime_weights(paths, datetime(2026, 11, 19, tzinfo=UTC))
+    assert len(rows) == 2
+    for r in rows:
+        assert r.details["strategy"] == "regime_composite"
+        assert r.details["sleeves"][0]["name"] == "regime_composite"
+        assert float(r.target_weight) == pytest.approx(expected[r.symbol])
+        assert float(r.target_weight) > 0
+
+
+def test_regime_composite_mixed_dip_allocates_dip_weight(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mixed regime after a -2.5 sigma drop: target is the 0.25 dip weight."""
+    rise = [100 * 1.0015**i for i in range(239)]
+    path = rise + [rise[-1] * 0.94]
+    paths = {"BTC-USD": path, "ETH-USD": path}
+    rows = _regime_composite_run(session, monkeypatch, paths)
+    expected = _expected_regime_weights(paths, datetime(2026, 11, 19, tzinfo=UTC))
+    assert len(rows) == 2
+    for r in rows:
+        assert float(r.target_weight) == pytest.approx(0.25)
+        assert float(r.target_weight) == pytest.approx(expected[r.symbol])
+
+
+def test_regime_composite_downtrend_target_zero(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downtrend (0-2 rules on) with downtrend_mode=cash: 0% target."""
+    path = [100 * 0.996**i for i in range(240)]
+    paths = {"BTC-USD": path, "ETH-USD": path}
+    rows = _regime_composite_run(session, monkeypatch, paths)
+    expected = _expected_regime_weights(paths, datetime(2026, 11, 19, tzinfo=UTC))
+    assert len(rows) == 2
+    for r in rows:
+        assert float(r.target_weight) == 0.0
+        assert expected[r.symbol] == 0.0
+
+
+def test_regime_composite_dip_plan_rationale(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dip-buy plan's rationale names the mixed-regime dip window, not
+    trend vol sizing."""
+    rise = [100 * 1.0015**i for i in range(239)]
+    path = rise + [rise[-1] * 0.94]
+    _regime_composite_run(session, monkeypatch, {"BTC-USD": path, "ETH-USD": path})
+    plans = list(session.scalars(select(Plan)))
+    assert plans, "expected a dip buy plan"
+    for plan in plans:
+        assert "mixed regime" in plan.rationale
+        assert "sigma dip" in plan.rationale
+        assert "volatility is" not in plan.rationale

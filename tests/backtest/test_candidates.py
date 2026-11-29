@@ -383,3 +383,22 @@ def test_sweep_endpoint(client: TestClient) -> None:
     row = body["rows"][0]
     assert row["data_status"] in ("ok", "missing")
     assert "splits" in row or row["data_status"] == "missing"
+
+
+def test_fee_drag_normalized_by_nav() -> None:
+    """fee_drag_yr is per-NAV, not raw equity units: a compounded run stays
+    bounded near turnover_yr * fee_rate instead of inflating with equity."""
+    params = _params(
+        strategy_sleeve="regime_composite", params={"downtrend_mode": "cash"}
+    )
+    result = service.execute_backtest(params)
+    assert result.compact_summary["data_status"] == "ok"
+    full = result.compact_summary["splits"]["full"]
+    # Default tier adv2_spot in maker mode: 15 bps, no slippage.
+    fee_rate = tier_cost_model("adv2_spot", "maker").taker_fee
+    bound = full["turnover_yr"] * fee_rate
+    # NAV at each fill ≈ open equity, so drag tracks turnover * rate closely.
+    assert full["fee_drag_yr"] == pytest.approx(bound, rel=0.15)
+    # Raw-unit accounting would report a much larger number on a run whose
+    # equity compounds well above 1.
+    assert full["fee_drag_yr"] < 0.05

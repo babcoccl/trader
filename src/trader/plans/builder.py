@@ -61,6 +61,7 @@ def build(
     lot: Decimal,
     band: float = 0.20,
     cash_usd: Decimal | None = None,
+    reason: str | None = None,
 ) -> Plan | None:
     """Build the plan that moves ``symbol`` from current to target weight.
 
@@ -117,10 +118,13 @@ def build(
         order["reprice_seconds"] = REPRICE_SECONDS
 
     direction = "raise" if side == "buy" else "lower"
+    why = reason or (
+        f"{rules_positive} of 9 trend rules are positive and volatility is "
+        f"{annual_vol:.0%} a year"
+    )
     rationale = (
         f"I would like to {direction} {symbol} from {current_weight:.0%} to "
-        f"{target_weight:.0%} of the account because {rules_positive} of 9 "
-        f"trend rules are positive and volatility is {annual_vol:.0%} a year."
+        f"{target_weight:.0%} of the account because {why}."
     )
 
     return Plan(

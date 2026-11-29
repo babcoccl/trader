@@ -489,9 +489,14 @@ class PingPongWorker:
             cash -= notional * (1 + fee_rate)
             remaining_budget -= notional
             buy_budget -= notional
-        entries += self._sell_entries(
+        sells = self._sell_entries(
             overrides, remaining_budget, btc, ask, asset, min_notional
         )
+        # Levels that cannot be quoted can never fill; keeping them pending
+        # would stall the grid reset once the quotable side drains.
+        self.buys_remaining = len(entries)
+        self.sells_remaining = len(sells)
+        entries += sells
         if not entries:
             return
 

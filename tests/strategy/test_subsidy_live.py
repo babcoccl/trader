@@ -878,3 +878,81 @@ def test_gates_all_pass_when_active(session, monkeypatch) -> None:
         "30d Target",
     ]
     assert all(g.passed for g in snap.gates)
+
+
+def test_ping_pong_inventory_chronological_clamp(session, monkeypatch) -> None:
+    """Flatten -> directional re-buy: the running ping-pong balance clamps
+    at zero per step instead of carrying phantom debt, and the result never
+    exceeds the account's actual BTC."""
+    _enable(monkeypatch)
+    _fund(session)
+    for hours in (30, 29):
+        _fill(
+            session,
+            sleeve="ping_pong",
+            notional=Decimal("240"),
+            side="buy",
+            at=NOW - timedelta(hours=hours),
+            apply=True,
+        )
+    # A manual Flatten (non-ping-pong sell) liquidates all 0.0096 BTC.
+    _fill(
+        session,
+        sleeve="trend",
+        notional=Decimal("480"),
+        side="sell",
+        at=NOW - timedelta(hours=2),
+        apply=True,
+    )
+    # A ping-pong sell booked after the flatten overshoots the sleeve's
+    # remaining inventory: running 0.0096 - 0.012 clamps to 0, not -0.0024.
+    _fill(
+        session,
+        sleeve="ping_pong",
+        notional=Decimal("600"),
+        side="sell",
+        at=NOW - timedelta(hours=1),
+    )
+    # Directional re-buy, then a new ping-pong buy rebuilds on the clamp.
+    _fill(
+        session,
+        sleeve="trend",
+        notional=Decimal("150"),
+        side="buy",
+        at=NOW - timedelta(minutes=30),
+        apply=True,
+    )
+    _fill(
+        session,
+        sleeve="ping_pong",
+        notional=Decimal("50"),
+        side="buy",
+        at=NOW - timedelta(minutes=10),
+        apply=True,
+    )
+    session.flush()
+
+    assert accounting.positions(session, "paper")["BTC"] == Decimal("0.004")
+    inventory = subsidy._ping_pong_inventory(session, "paper")
+    # Without the clamp the unordered sum would be -0.0014 (phantom debt);
+    # with it the post-flatten buy counts again: 0.001.
+    assert inventory == Decimal("0.001")
+    assert inventory <= accounting.positions(session, "paper")["BTC"]
+
+
+def test_ping_pong_allocation_zero_on_non_coinbase(
+    session: Session, monkeypatch
+) -> None:
+    """On a non-Coinbase venue the sleeve isolates nothing."""
+    _enable(monkeypatch, TRADER_VENUE="bitstamp")
+    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60000"))
+    assert alloc.btc_qty == 0
+    assert alloc.btc_usd == 0
+    assert alloc.reserved_usd == 0
+    assert alloc.total_budget_usd == 0
+
+
+def test_ping_pong_allocation_budget_on_coinbase(session: Session, monkeypatch) -> None:
+    _enable(monkeypatch)
+    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60000"))
+    assert alloc.total_budget_usd == Decimal("1000")

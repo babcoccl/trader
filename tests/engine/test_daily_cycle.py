@@ -616,14 +616,22 @@ def test_cross_sectional_momentum_coinbase(
     assert len(rows) == 2
     for r in rows:
         assert r.details["strategy"] == "cross_sectional_momentum"
-    plans = list(session.scalars(select(Plan)))
-    assert plans, "expected at least one proposed plan"
+    plans = list(session.scalars(select(Plan).order_by(Plan.id)))
+    assert len(plans) >= 2, "expected multiple buy plans to share the cash cap"
+    cash_left = equity
+    fee_rate = Decimal("0.0061")
     for plan in plans:
         notional = abs(float(plan.target_weight) - 0.0) * float(equity)
-        expected = (Decimal(str(notional)) * Decimal("0.0061") * 2).quantize(
-            Decimal("1e-18")
-        )
+        # Buys are capped against cash not already committed by earlier plans.
+        capped = min(Decimal(str(notional)), cash_left / (1 + fee_rate))
+        expected = (capped * fee_rate * 2).quantize(Decimal("1e-18"))
         assert plan.est_fees == expected
+        order = plan.entry_orders[0]
+        cash_left -= (
+            Decimal(str(order["price"]))
+            * Decimal(str(order["quantity"]))
+            * (1 + fee_rate)
+        )
 
 
 def _synthetic_daily_closes(
@@ -752,3 +760,276 @@ def test_regime_composite_dip_plan_rationale(
         assert "mixed regime" in plan.rationale
         assert "sigma dip" in plan.rationale
         assert "volatility is" not in plan.rationale
+
+
+def _sleeve_fill(
+    session: Session,
+    *,
+    sleeve: str,
+    side: str,
+    notional: Decimal,
+    at: datetime,
+    price: Decimal = Decimal("60000"),
+) -> None:
+    """Book one applied non-shadow BTC-USD fill under ``sleeve``."""
+    from trader.ledger import accounting
+
+    decision = Decision(
+        cycle="intraday", ran_at=at, action="plan_proposed", reason="seed", details={}
+    )
+    session.add(decision)
+    session.flush()
+    plan = Plan(
+        sleeve=sleeve,
+        symbol="BTC-USD",
+        side=side,
+        status="completed",
+        reference_price=price,
+        target_weight=Decimal("0"),
+        entry_orders=[],
+        worst_case_loss=Decimal("0"),
+        est_fees=Decimal("0"),
+        rationale="seed",
+        expires_at=at,
+        decision_id=decision.id,
+    )
+    session.add(plan)
+    session.flush()
+    order = Order(
+        plan_id=plan.id,
+        venue="paper",
+        client_order_id=f"{plan.id}-1",
+        symbol="BTC-USD",
+        side=side,
+        type="limit",
+        price=price,
+        quantity=notional / price,
+        status="filled",
+        mode="paper",
+    )
+    session.add(order)
+    session.flush()
+    fill = Fill(
+        order_id=order.id,
+        time=at,
+        price=price,
+        quantity=notional / price,
+        fee=Decimal("0"),
+        fee_currency="USD",
+        liquidity="maker",
+    )
+    session.add(fill)
+    session.flush()
+    accounting.apply_fill(session, fill)
+
+
+def _isolation_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Subsidy on (2 levels x $250 => $1000 budget), regime_composite."""
+    from trader.core.config import get_settings
+
+    env = {
+        "TRADER_STRATEGY": "regime_composite",
+        "TRADER_SUBSIDY_ENABLED": "true",
+        "TRADER_VENUE": "coinbase",
+        "TRADER_SUBSIDY_ORDER_LEVELS": "2",
+        "TRADER_SUBSIDY_ORDER_NOTIONAL_USD": "250",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    get_settings.cache_clear()
+
+
+def _isolation_run(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    path: list[float],
+    portfolio: "daily_cycle.PortfolioView",
+    *,
+    subsidy_env: bool = True,
+) -> list[Decision]:
+    """Downtrend/uptrend closes + a fresh 5m close at $60,000 for BTC."""
+    from trader.core.config import get_settings
+
+    if subsidy_env:
+        _isolation_env(monkeypatch)
+    else:
+        monkeypatch.setenv("TRADER_STRATEGY", "regime_composite")
+        get_settings.cache_clear()
+    end = datetime(2026, 11, 19, tzinfo=UTC)
+    _synthetic_daily_closes(session, {"BTC-USD": path, "ETH-USD": path}, end)
+    candles_mod.upsert(
+        session,
+        [
+            Candle(
+                symbol="BTC-USD",
+                interval="5m",
+                open_time=end + timedelta(days=1),
+                open=Decimal("60000"),
+                high=Decimal("60000"),
+                low=Decimal("60000"),
+                close=Decimal("60000"),
+                volume=Decimal("0"),
+                source="fixture",
+            )
+        ],
+    )
+    session.commit()
+    clock = FrozenClock(end + timedelta(days=1, minutes=5))
+    try:
+        rows = daily_cycle.run(session, clock, portfolio)
+        session.commit()
+    finally:
+        get_settings.cache_clear()
+    return rows
+
+
+DOWN = [100 * 0.996**i for i in range(240)]
+UP = [100 * 1.004**i for i in range(240)]
+NOW_T = datetime(2026, 11, 20, tzinfo=UTC)
+
+
+def test_zero_target_keeps_ping_pong_seed(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0% BTC target + only ping-pong seed BTC held -> 0 orders."""
+    from trader.ledger import accounting
+
+    accounting.deposit(session, "paper", Decimal("10000"), FrozenClock(NOW_T))
+    _sleeve_fill(
+        session,
+        sleeve="ping_pong",
+        side="buy",
+        notional=Decimal("300"),
+        at=NOW_T - timedelta(hours=30),
+    )
+    session.commit()
+    portfolio = accounting.portfolio_view(
+        session, "paper", {"BTC-USD": Decimal("60000")}
+    )
+    rows = _isolation_run(session, monkeypatch, DOWN, portfolio)
+    assert all(r.action == "none" for r in rows)
+    assert (
+        session.scalar(
+            select(func.count()).select_from(Plan).where(Plan.status != "completed")
+        )
+        == 0
+    )
+    btc = next(r for r in rows if r.symbol == "BTC-USD")
+    assert float(btc.current_weight) == 0.0
+    assert btc.details["ping_pong_isolated_btc"] == pytest.approx(0.005)
+    assert btc.details["ping_pong_reserved_usd"] == pytest.approx(700.0)
+
+
+def test_zero_target_sells_only_directional_btc(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Directional 0.05 BTC + ping-pong 0.005 BTC: sells 0.05 only."""
+    from trader.ledger import accounting
+
+    accounting.deposit(session, "paper", Decimal("10000"), FrozenClock(NOW_T))
+    session.add(
+        Balance(time=NOW_T, mode="paper", asset="BTC", quantity=Decimal("0.05"))
+    )
+    _sleeve_fill(
+        session,
+        sleeve="ping_pong",
+        side="buy",
+        notional=Decimal("300"),
+        at=NOW_T - timedelta(hours=30),
+    )
+    session.commit()
+    portfolio = accounting.portfolio_view(
+        session, "paper", {"BTC-USD": Decimal("60000")}
+    )
+    rows = _isolation_run(session, monkeypatch, DOWN, portfolio)
+    btc = next(r for r in rows if r.symbol == "BTC-USD")
+    assert btc.action == "plan_proposed"
+    plan = session.scalars(
+        select(Plan).where(Plan.symbol == "BTC-USD", Plan.status != "completed")
+    ).one()
+    assert plan.side == "sell"
+    order = plan.entry_orders[0]
+    qty = Decimal(order["quantity"])
+    assert Decimal("0.049") < qty <= Decimal("0.05")
+
+
+def test_positive_target_respects_reserved_usd(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Buy notionals stay under account cash minus the sleeve's reserve."""
+    from trader.ledger import accounting
+
+    accounting.deposit(session, "paper", Decimal("10000"), FrozenClock(NOW_T))
+    _sleeve_fill(
+        session,
+        sleeve="ping_pong",
+        side="buy",
+        notional=Decimal("300"),
+        at=NOW_T - timedelta(hours=30),
+    )
+    session.commit()
+    portfolio = accounting.portfolio_view(
+        session, "paper", {"BTC-USD": Decimal("60000")}
+    )
+    rows = _isolation_run(session, monkeypatch, UP, portfolio)
+    btc = next(r for r in rows if r.symbol == "BTC-USD")
+    assert btc.action == "plan_proposed"
+    # cash 9700 - reserved 700 = 9000 of spendable directional cash.
+    for plan in session.scalars(select(Plan).where(Plan.status != "completed")).all():
+        order = plan.entry_orders[0]
+        notional = Decimal(order["price"]) * Decimal(order["quantity"])
+        assert notional <= Decimal("9000")
+
+
+def test_disabled_subsidy_matches_prior_behavior(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """subsidy_enabled=False: no isolation, sells the full BTC tranche."""
+    from trader.ledger import accounting
+
+    accounting.deposit(session, "paper", Decimal("10000"), FrozenClock(NOW_T))
+    session.add(
+        Balance(time=NOW_T, mode="paper", asset="BTC", quantity=Decimal("0.05"))
+    )
+    _sleeve_fill(
+        session,
+        sleeve="ping_pong",
+        side="buy",
+        notional=Decimal("300"),
+        at=NOW_T - timedelta(hours=30),
+    )
+    session.commit()
+    portfolio = accounting.portfolio_view(
+        session, "paper", {"BTC-USD": Decimal("60000")}
+    )
+    rows = _isolation_run(session, monkeypatch, DOWN, portfolio, subsidy_env=False)
+    btc = next(r for r in rows if r.symbol == "BTC-USD")
+    assert btc.action == "plan_proposed"
+    assert btc.details["ping_pong_isolated_btc"] == 0.0
+    assert btc.details["ping_pong_reserved_usd"] == 0.0
+    plan = session.scalars(
+        select(Plan).where(Plan.symbol == "BTC-USD", Plan.status != "completed")
+    ).one()
+    order = plan.entry_orders[0]
+    assert Decimal(order["quantity"]) > Decimal("0.05")
+
+
+def test_fully_reserved_account_queues_no_buys(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """reserved_usd == cash: directional_equity is 0, so a positive target
+    must not queue an empty buy."""
+    from trader.ledger import accounting
+
+    accounting.deposit(session, "paper", Decimal("1000"), FrozenClock(NOW_T))
+    session.commit()
+    portfolio = accounting.portfolio_view(
+        session, "paper", {"BTC-USD": Decimal("60000")}
+    )
+    rows = _isolation_run(session, monkeypatch, UP, portfolio)
+    pending = select(Plan).where(Plan.status != "completed")
+    assert session.scalars(pending).all() == []
+    # Skipped buys are not proposals: the day stays open for retry.
+    assert all(r.action == "blocked" for r in rows)
+    assert all("cash_reserved" in r.reason for r in rows)
+    assert daily_cycle.needs_retry(session, FrozenClock(NOW_T + timedelta(minutes=5)))

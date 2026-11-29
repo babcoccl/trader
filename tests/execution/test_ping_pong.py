@@ -127,7 +127,7 @@ def _enable(monkeypatch, **overrides: str) -> None:
 def _active(
     session: Session,
     monkeypatch,
-    btc: Decimal | None = Decimal("0.05"),
+    btc: Decimal | None = Decimal("0.01"),
     **overrides: str,
 ) -> FrozenClock:
     """Active subsidy sleeve: env on, sideways ADX, funded account."""
@@ -153,6 +153,15 @@ def _active(
     # Some BTC so the sell side of the grid can quote.
     if btc is not None:
         session.add(Balance(time=NOW, mode="paper", asset="BTC", quantity=btc))
+        # Attribute the seed BTC to the sleeve: an old completed fill marks
+        # it ping-pong-owned without touching cash or today's booster totals.
+        _fill(
+            session,
+            sleeve="ping_pong",
+            notional=btc * Decimal("50000"),
+            at=NOW - timedelta(days=31),
+            status="completed",
+        )
     risk.update_equity(session, Decimal("10000"), clock)
     session.flush()
     snap = subsidy.compute_status(session, clock, "paper")
@@ -170,7 +179,14 @@ def _adapter(session: Session, clock: FrozenClock) -> PaperAdapter:
     return PaperAdapter(session, BITSTAMP, clock, "paper")
 
 
-def _fill(s: Session, *, sleeve: str, notional: Decimal, at: datetime) -> None:
+def _fill(
+    s: Session,
+    *,
+    sleeve: str,
+    notional: Decimal,
+    at: datetime,
+    status: str = "filled",
+) -> None:
     """Completed non-shadow order + fill, unapplied to the ledger."""
     decision = Decision(
         cycle="intraday",
@@ -206,7 +222,7 @@ def _fill(s: Session, *, sleeve: str, notional: Decimal, at: datetime) -> None:
         type="limit",
         price=Decimal("50000"),
         quantity=notional / Decimal("50000"),
-        status="filled",
+        status=status,
         mode="paper",
     )
     s.add(order)
@@ -342,12 +358,14 @@ def test_paper_fill_books_to_ledger(session: Session, monkeypatch) -> None:
     bbo["quote"] = (Decimal("59950"), Decimal("59955"))
     worker.tick(session, adapter, clock, "paper")
 
-    fills = list(session.scalars(select(Fill)))
+    fills = list(
+        session.scalars(select(Fill).where(Fill.time > NOW - timedelta(days=1)))
+    )
     assert len(fills) == 1
     assert fills[0].order_id == order.id
     assert fills[0].price == order.price
     assert accounting.positions(session, "paper")["BTC"] == (
-        Decimal("0.05") + order.quantity
+        Decimal("0.01") + order.quantity
     )
 
     snap = subsidy.compute_status(session, clock, "paper")
@@ -362,9 +380,9 @@ def test_buy_veto_still_places_sells(session: Session, monkeypatch) -> None:
     bbo: dict[str, tuple[Decimal, Decimal]] = {
         "quote": (Decimal("59990"), Decimal("60010"))
     }
-    # Cap BTC weight just above the current ~0.23 weight: the buy side's
-    # ~0.27 target vetoes the mixed batch while sells stay exempt.
-    session.add(Setting(key="risk.limits.max_asset_weight", value=0.25, updated_at=NOW))
+    # Cap BTC weight just above the current ~0.057 weight: the buy side's
+    # ~0.09 target vetoes the mixed batch while sells stay exempt.
+    session.add(Setting(key="risk.limits.max_asset_weight", value=0.07, updated_at=NOW))
     session.flush()
     worker = _worker(bbo, clock)
     adapter = _adapter(session, clock)
@@ -377,7 +395,8 @@ def test_buy_veto_still_places_sells(session: Session, monkeypatch) -> None:
     plan = session.get(Plan, orders[0].plan_id)
     assert plan is not None and plan.status == "approved"
     # The vetoed mixed attempt left no orphaned decision row.
-    assert len(list(session.scalars(select(Decision)))) == 1
+    recent = select(Decision).where(Decision.ran_at > NOW - timedelta(days=1))
+    assert len(list(session.scalars(recent))) == 1
 
 
 def test_paper_fill_charges_maker_fee(session: Session, monkeypatch) -> None:
@@ -392,7 +411,9 @@ def test_paper_fill_charges_maker_fee(session: Session, monkeypatch) -> None:
     bbo["quote"] = (Decimal("59950"), Decimal("59955"))
     worker.tick(session, adapter, clock, "paper")
 
-    fill = session.scalars(select(Fill)).one()
+    fill = session.scalars(
+        select(Fill).where(Fill.time > NOW - timedelta(days=1))
+    ).one()
     assert fill.liquidity == "maker"
     assert fill.fee == fill.price * fill.quantity * Decimal(str(BITSTAMP.maker_fee))
 
@@ -522,6 +543,8 @@ def test_halt_cancels_and_disabled_places_nothing(
     worker.tick(session, adapter, clock, "paper")
     assert _open(session) == []
     for order in session.scalars(select(Order)).all():
+        if order.status == "completed":
+            continue  # seed attribution order
         assert order.status == "cancelled"
 
 
@@ -711,7 +734,7 @@ def test_unwind_sells_only_ping_pong_inventory_past_daily_cap(
     """Spec W1.3h: $4.85 of cap room left while holding ping-pong BTC ->
     sell-only unwind quotes, no buys, no auto-seed, and quoting stops
     once the ping-pong inventory is back to USD."""
-    clock = _active(session, monkeypatch)
+    clock = _active(session, monkeypatch, btc=None)
     _sleeve_fill(
         session,
         sleeve="ping_pong",
@@ -760,7 +783,7 @@ def test_unwind_sells_only_ping_pong_inventory_past_daily_cap(
 def test_unwind_never_sells_other_sleeve_btc(session: Session, monkeypatch) -> None:
     """Past the daily cap with zero ping-pong inventory, the BTC other
     sleeves own is untouchable: no unwind quotes at all."""
-    clock = _active(session, monkeypatch)
+    clock = _active(session, monkeypatch, btc=None)
     # Matched ping-pong round trip spends the cap but leaves no BTC.
     _sleeve_fill(
         session,
@@ -805,6 +828,32 @@ def test_unwind_never_sells_other_sleeve_btc(session: Session, monkeypatch) -> N
     assert accounting.positions(session, "paper")["BTC"] == btc_before
 
 
+def test_no_sells_against_directional_only_btc(session: Session, monkeypatch) -> None:
+    """BTC bought by other sleeves with zero ping-pong inventory quotes no
+    sell levels: the grid can only spend its own tranche."""
+    clock = _active(session, monkeypatch, btc=None)
+    _sleeve_fill(
+        session,
+        sleeve="trend",
+        side="buy",
+        notional=Decimal("3000"),
+        at=NOW - timedelta(hours=2),
+    )
+    session.flush()
+
+    bbo: dict[str, tuple[Decimal, Decimal]] = {
+        "quote": (Decimal("59990"), Decimal("60010"))
+    }
+    worker = _worker(bbo, clock)
+    adapter = _adapter(session, clock)
+    worker.tick(session, adapter, clock, "paper")
+
+    orders = _open(session)
+    assert orders
+    assert all(o.side == "buy" for o in orders)
+    assert accounting.positions(session, "paper")["BTC"] == Decimal("0.06")
+
+
 def test_no_seed_mid_cycle(session: Session, monkeypatch) -> None:
     """Auto-seed never fires once sell levels have been consumed."""
     clock = _active(session, monkeypatch, btc=None, TRADER_SUBSIDY_AUTO_SEED="true")
@@ -843,3 +892,22 @@ def test_disabled_places_nothing(session: Session, monkeypatch) -> None:
     # Counters stay uninitialized while the sleeve is disabled.
     assert worker.buys_remaining is None
     assert worker.sells_remaining is None
+
+
+def test_grid_buy_fees_stay_inside_reserve(session: Session, monkeypatch) -> None:
+    """A grid buy is trimmed so notional + maker fee never exceeds the
+    sleeve's remaining reserve."""
+    clock = _active(session, monkeypatch, btc=Decimal("0.0125"))
+    bbo: dict[str, tuple[Decimal, Decimal]] = {
+        "quote": (Decimal("59990"), Decimal("60010"))
+    }
+    worker = _worker(bbo, clock)
+    adapter = _adapter(session, clock)
+
+    worker.tick(session, adapter, clock, "paper")
+
+    buys = [o for o in _open(session) if o.side == "buy"]
+    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60010"))
+    spent = sum(o.price * o.quantity * Decimal("1.003") for o in buys)
+    assert len(buys) == 1
+    assert spent <= alloc.reserved_usd

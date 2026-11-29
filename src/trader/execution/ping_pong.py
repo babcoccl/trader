@@ -410,7 +410,11 @@ class PingPongWorker:
             else Decimal(str(BITSTAMP.maker_fee))
         )
         cash = accounting.cash(session, mode)
-        btc = accounting.positions(session, mode).get(subsidy.ASSET, Decimal("0"))
+        # The sleeve sells only its own BTC and spends only its reserved USD
+        # budget; directional holdings are untouchable.
+        alloc = subsidy.ping_pong_allocation(session, mode, ask)
+        btc = alloc.btc_qty
+        buy_budget = alloc.reserved_usd
         min_notional = subsidy.MIN_ORDER_NOTIONAL[mode]
 
         # Auto-seed (spec W1.3g): a fresh sell ladder with too little BTC
@@ -434,7 +438,12 @@ class PingPongWorker:
             )
             shortfall_usd = target_seed_usd - btc * bid
             price = _round_down(bid, asset.tick)
-            notional = min(shortfall_usd, remaining_budget, cash / (1 + fee_rate))
+            notional = min(
+                shortfall_usd,
+                remaining_budget,
+                cash / (1 + fee_rate),
+                buy_budget / (1 + fee_rate),
+            )
             quantity = (
                 _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
             )
@@ -468,6 +477,8 @@ class PingPongWorker:
                 overrides.subsidy_order_notional_usd,
                 remaining_budget,
                 cash / (1 + fee_rate),
+                # The fill's fee also draws on the sleeve reserve.
+                buy_budget / (1 + fee_rate),
             )
             quantity = (
                 _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
@@ -478,9 +489,16 @@ class PingPongWorker:
             notional = _q(quantity * price)
             cash -= notional * (1 + fee_rate)
             remaining_budget -= notional
-        entries += self._sell_entries(
+            buy_budget -= notional * (1 + fee_rate)
+        sells = self._sell_entries(
             overrides, remaining_budget, btc, ask, asset, min_notional
         )
+        # Levels that cannot be quoted can never fill; keeping them pending
+        # would stall the grid reset once the quotable side drains.
+        sell_levels = len(sells)
+        self.buys_remaining = len(entries)
+        self.sells_remaining = sell_levels
+        entries += sells
         if not entries:
             return
 
@@ -510,7 +528,10 @@ class PingPongWorker:
             return
         if not any(e["side"] == "buy" for e in entries):
             return
-        sells = self._sell_entries(overrides, budget, btc, ask, asset, min_notional)
+        sells = self._sell_entries(
+            overrides, budget, btc, ask, asset, min_notional, levels=sell_levels
+        )
+        self.sells_remaining = len(sells)
         if sells:
             log.info("buy side vetoed; placing %d eligible sell quotes", len(sells))
             self._place_batch(

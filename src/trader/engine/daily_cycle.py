@@ -30,7 +30,15 @@ from trader.ledger.models import Candle, Decision, FundingRate, Signal
 from trader.plans import approval, builder
 from trader.risk import engine as risk_engine
 from trader.risk.limits import Limits
-from trader.strategy import ensemble, momentum, regime, rules, sizing, sleeves
+from trader.strategy import (
+    ensemble,
+    momentum,
+    regime,
+    rules,
+    sizing,
+    sleeves,
+    subsidy,
+)
 
 log = logging.getLogger(__name__)
 
@@ -328,10 +336,37 @@ def run(
         )
     # Venue-aware fee estimate for proposed plans (spec W1.2a).
     cost = COINBASE_TIER_1 if settings.venue == "coinbase" else BITSTAMP
-    # Cash a buy can spend: equity not already held. Sizes plans so the
-    # notional plus the fill's fee never exceeds it.
-    cash_usd = portfolio.equity_usd * Decimal(
-        str(max(0.0, 1.0 - sum(portfolio.weights.values())))
+    # Ping-pong isolation: the sleeve's BTC and its reserved buy budget are
+    # not the directional book's to trade. Current weights and target
+    # notionals are sized against what is left.
+    btc_close = session.scalar(
+        select(Candle.close)
+        .where(Candle.symbol == subsidy.SYMBOL)
+        .order_by(Candle.open_time.desc())
+        .limit(1)
+    )
+    alloc = subsidy.ping_pong_allocation(
+        session, settings.mode, btc_close or Decimal("0")
+    )
+    equity = portfolio.equity_usd
+    directional_equity = max(Decimal("0"), equity - alloc.btc_usd - alloc.reserved_usd)
+    if equity > 0 and directional_equity > 0:
+        scale = float(equity / directional_equity)
+        directional_weights = {s: w * scale for s, w in portfolio.weights.items()}
+        directional_weights[subsidy.SYMBOL] = max(
+            0.0,
+            directional_weights.get(subsidy.SYMBOL, 0.0)
+            - float(alloc.btc_usd / directional_equity),
+        )
+    else:
+        directional_weights = {s: 0.0 for s in portfolio.weights}
+    # Cash a buy can spend: equity not already held, minus the sleeve's
+    # reserved USD. Sizes plans so the notional plus the fill's fee never
+    # exceeds it.
+    cash_usd = max(
+        Decimal("0"),
+        equity * Decimal(str(max(0.0, 1.0 - sum(portfolio.weights.values()))))
+        - alloc.reserved_usd,
     )
     limits = Limits.load(session)
     risk_state = risk_engine.state(session, clock)
@@ -340,7 +375,7 @@ def run(
     for symbol in SYMBOLS:
         a = per_asset[symbol]
         target = combined.weights[symbol]
-        current = portfolio.weights.get(symbol, 0.0)
+        current = directional_weights.get(symbol, 0.0)
         # Size the plan at the freshest stored close (what the portfolio is
         # marked with), not yesterday's daily close: a higher latest price
         # would otherwise make an exit request more coins than held.
@@ -382,6 +417,8 @@ def run(
                 "raw_weight": _finite(a["signal"] / len(SYMBOLS)),
                 "scaled_weight": target,
                 "regime": a["regime"].as_details(),
+                "ping_pong_isolated_btc": float(alloc.btc_qty),
+                "ping_pong_reserved_usd": float(alloc.reserved_usd),
                 "sleeves": [
                     {
                         "name": p.name,
@@ -402,29 +439,66 @@ def run(
                 reason_text = _regime_leg_reason(
                     symbol, a["regime"].trend, target, settings
                 )
-            plan = builder.build(
-                symbol,
-                target,
-                current,
-                portfolio.equity_usd,
-                plan_price,
-                a["vol"],
-                cost,
-                clock,
-                rules_positive=a["k"],
-                tick=ASSETS[symbol].tick,
-                lot=ASSETS[symbol].lot,
-                band=band,
-                cash_usd=cash_usd,
-                reason=reason_text,
-            )
-            if plan is not None:
+            plan = None
+            skip_reason = None
+            if target > current and (directional_equity <= 0 or cash_usd <= 0):
+                # No directional capital left: a buy would size at zero.
+                skip_reason = "cash_reserved"
+            else:
+                plan = builder.build(
+                    symbol,
+                    target,
+                    current,
+                    directional_equity,
+                    plan_price,
+                    a["vol"],
+                    cost,
+                    clock,
+                    rules_positive=a["k"],
+                    tick=ASSETS[symbol].tick,
+                    lot=ASSETS[symbol].lot,
+                    band=band,
+                    cash_usd=cash_usd,
+                    reason=reason_text,
+                )
+            if plan is not None and any(
+                Decimal(str(o.get("quantity", "0"))) <= 0 for o in plan.entry_orders
+            ):
+                # Never queue an empty order for approval.
+                plan = None
+                skip_reason = "zero_quantity"
+            if plan is None:
+                # A skipped buy is not a proposal: mark it blocked so
+                # needs_retry keeps the day open like any vetoed trade.
+                decision.action = "blocked"
+                decision.reason = f"{reason} Skipped: {skip_reason}."
+                session.flush()
+            else:
+                # check_plan reads target_weight as an account weight; convert
+                # the directional target back so isolated ping-pong capital
+                # still counts toward the account-level exposure checks.
+                if equity > 0:
+                    plan.target_weight = max(
+                        Decimal("0"),
+                        Decimal(str(portfolio.weights.get(symbol, 0.0)))
+                        + (Decimal(str(target)) - Decimal(str(current)))
+                        * (directional_equity / equity),
+                    )
                 verdict = risk_engine.check_plan(plan, portfolio, limits, risk_state)
                 if verdict.ok:
                     plan.decision_id = decision.id
                     session.add(plan)
                     session.flush()
                     approval.maybe_auto_approve(session, plan, clock)
+                    if plan.side == "buy":
+                        e = plan.entry_orders[0]
+                        fee_rate = Decimal(str(cost.taker_fee + cost.slippage))
+                        spent = (
+                            Decimal(str(e["price"]))
+                            * Decimal(str(e["quantity"]))
+                            * (1 + fee_rate)
+                        )
+                        cash_usd = max(Decimal("0"), cash_usd - spent)
                 else:
                     decision.action = "blocked"
                     decision.reason = (

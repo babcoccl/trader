@@ -1105,3 +1105,170 @@ def test_symbol_rules_come_from_assets(session: Session) -> None:
     assert xrp.tick == Decimal("0.00001") and xrp.lot == Decimal("0.00000001")
     assert btc.tick == Decimal("0.01") and btc.lot == Decimal("0.00000001")
     assert sol.min_notional == Decimal("10")
+
+
+def test_repriced_buy_capped_at_cash_minus_reserve(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A buy limit repriced +2% is clamped so cost + fee never spends the
+    ping-pong reserve."""
+    from trader.core.config import get_settings
+    from trader.strategy import subsidy
+
+    monkeypatch.setenv("TRADER_VENUE", "coinbase")
+    monkeypatch.setenv("TRADER_SUBSIDY_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        _balances(session, USD="10000")
+        plan = _plan(
+            session,
+            entry_orders=[{"type": "limit", "price": "60000", "quantity": "0.15"}],
+        )
+        _executor(session).tick()
+        first = _orders(session, plan)[0]
+        _candle(
+            session,
+            "BTC-USD",
+            _next_candle(first.created_at),
+            "61200",
+            "61200",
+            "61200",
+            "61200",
+        )
+        _executor(session).tick()
+        orders = _orders(session, plan)
+        assert orders[0].status == "cancelled"
+        assert len(orders) == 2
+        new = orders[1]
+        alloc = subsidy.ping_pong_allocation(session, "paper", new.price)
+        available = Decimal("10000") - alloc.reserved_usd
+        # BITSTAMP cost: taker 0.004 + slippage 0.0001.
+        assert new.quantity * new.price * Decimal("1.0041") <= available
+        assert Decimal("0") < new.quantity < Decimal("0.15")
+    finally:
+        get_settings.cache_clear()
+
+
+def _pp_btc(session: Session, qty: Decimal) -> None:
+    """Attribute ``qty`` of held BTC to the ping-pong sleeve via an old fill."""
+    plan = _plan(session, status="completed")
+    plan.sleeve = "ping_pong"
+    order = Order(
+        plan_id=plan.id,
+        venue="paper",
+        client_order_id=f"{plan.id}-pp",
+        venue_order_id=f"paper-{plan.id}-pp",
+        symbol="BTC-USD",
+        side="buy",
+        type="limit",
+        price=Decimal("60000"),
+        quantity=qty,
+        status="filled",
+        mode="paper",
+    )
+    session.add(order)
+    session.flush()
+    session.add(
+        Fill(
+            order_id=order.id,
+            time=_now() - timedelta(days=31),
+            price=Decimal("60000"),
+            quantity=qty,
+            fee=Decimal("0"),
+            fee_currency="USD",
+            liquidity="maker",
+        )
+    )
+    session.flush()
+
+
+def _open_buy(session: Session, plan: Plan, symbol: str, qty: str) -> Order:
+    order = Order(
+        plan_id=plan.id,
+        venue="paper",
+        client_order_id=f"{plan.id}-cap",
+        venue_order_id=f"paper-{plan.id}-cap",
+        symbol=symbol,
+        side="buy",
+        type="limit",
+        price=Decimal("60000"),
+        quantity=Decimal(qty),
+        status="open",
+        mode="paper",
+    )
+    session.add(order)
+    session.flush()
+    return order
+
+
+def test_cap_buy_qty_falls_back_to_daily_close(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No 5m BTC candle: grid BTC is valued at the latest 1d close."""
+    from trader.core.config import get_settings
+    from trader.execution.paper import PaperAdapter
+
+    monkeypatch.setenv("TRADER_VENUE", "coinbase")
+    monkeypatch.setenv("TRADER_SUBSIDY_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        _balances(session, USD="10000", BTC="0.01")
+        _pp_btc(session, Decimal("0.01"))
+        session.add(
+            Candle(
+                symbol="BTC-USD",
+                interval="1d",
+                open_time=_now() - timedelta(days=1),
+                open=Decimal("60000"),
+                high=Decimal("60000"),
+                low=Decimal("60000"),
+                close=Decimal("60000"),
+                volume=Decimal("0"),
+                source="fixture",
+            )
+        )
+        session.flush()
+        executor = _executor(session)
+        adapter = PaperAdapter(session, BITSTAMP)
+        order = _open_buy(session, _plan(session), "ETH-USD", "3")
+        # 0.01 BTC valued at the 1d close = $600, so $400 stays reserved and
+        # $9,600 of cash is spendable; 3 ETH at $3,000 + fee fits. Valued at
+        # 0 the reserve would be $1,000 and the buy would be capped.
+        assert executor._cap_buy_qty(
+            session, adapter, order, Decimal("3000"), Decimal("3")
+        ) == Decimal("3")
+    finally:
+        get_settings.cache_clear()
+
+
+def test_market_replacement_buy_carries_1pct_buffer(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A market conversion sizes off est * 1.01, under the same limit cap."""
+    from trader.core.config import get_settings
+    from trader.execution.paper import PaperAdapter
+    from trader.strategy import subsidy
+
+    monkeypatch.setenv("TRADER_VENUE", "coinbase")
+    monkeypatch.setenv("TRADER_SUBSIDY_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        _balances(session, USD="5000")
+        executor = _executor(session)
+        adapter = PaperAdapter(session, BITSTAMP)
+        order = _open_buy(session, _plan(session), "BTC-USD", "0.07")
+        price = Decimal("60000")
+        limit_qty = executor._cap_buy_qty(
+            session, adapter, order, price, Decimal("0.07")
+        )
+        market_qty = executor._cap_buy_qty(
+            session, adapter, order, price, Decimal("0.07"), market=True
+        )
+        alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("0"))
+        available = Decimal("5000") - alloc.reserved_usd
+        fee = Decimal("1.0041")
+        assert Decimal("0") < market_qty < limit_qty
+        assert market_qty * price * Decimal("1.01") * fee <= available
+        assert limit_qty * price * fee <= available
+    finally:
+        get_settings.cache_clear()

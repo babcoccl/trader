@@ -115,8 +115,23 @@ const MOCK_FACTOR_PRESETS: FactorPresets = {
   },
 };
 
+// Deliberately unsorted: the UI must rank PASS > WATCH > FAIL, then |oos_t_eff|.
 const MOCK_FACTOR_RESULT: FactorBoardResult = {
   rows: [
+    {
+      factor: "funding_level",
+      asset: "ETH",
+      h: 1,
+      data_status: "ok",
+      is_ic: 0.01,
+      is_t_eff: 0.4,
+      oos_ic: -0.02,
+      oos_t_eff: -0.8,
+      oos_n: 1000,
+      oos_q5_q1_bps: -10.2,
+      full_ic: 0.0,
+      verdict: "FAIL",
+    },
     {
       factor: "funding_level",
       asset: "BTC",
@@ -133,17 +148,31 @@ const MOCK_FACTOR_RESULT: FactorBoardResult = {
     },
     {
       factor: "funding_level",
-      asset: "ETH",
-      h: 1,
+      asset: "BTC",
+      h: 3,
       data_status: "ok",
-      is_ic: 0.01,
-      is_t_eff: 0.4,
-      oos_ic: -0.02,
-      oos_t_eff: -0.8,
-      oos_n: 1000,
-      oos_q5_q1_bps: -10.2,
-      full_ic: 0.0,
-      verdict: "FAIL",
+      is_ic: 0.03,
+      is_t_eff: 1.4,
+      oos_ic: 0.02,
+      oos_t_eff: 1.6,
+      oos_n: 950,
+      oos_q5_q1_bps: 20.1,
+      full_ic: 0.02,
+      verdict: "WATCH",
+    },
+    {
+      factor: "funding_level",
+      asset: "ETH",
+      h: 10,
+      data_status: "ok",
+      is_ic: 0.05,
+      is_t_eff: 2.8,
+      oos_ic: 0.06,
+      oos_t_eff: 3.1,
+      oos_n: 800,
+      oos_q5_q1_bps: 51.0,
+      full_ic: 0.05,
+      verdict: "PASS",
     },
   ],
   compact_report: "factor | asset | h |\nfunding_level | BTC | 5 |",
@@ -348,10 +377,21 @@ describe("Backtest", () => {
       expect.anything(),
     );
 
-    // Ranked rows + verdict pills.
-    expect(await screen.findByText("PASS")).toBeInTheDocument();
-    expect(screen.getByText("FAIL")).toBeInTheDocument();
-    expect(screen.getAllByText("funding_level").length).toBeGreaterThan(1);
+    // Ranked rows + verdict pills: mock is unsorted, so DOM order proves
+    // client-side ranking (PASS > WATCH > FAIL, then |oos_t_eff| desc).
+    expect((await screen.findAllByText("PASS")).length).toBe(2);
+    const bodyRows = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((tr) =>
+        Array.from(tr.querySelectorAll("td")).map((td) => td.textContent),
+      );
+    expect(bodyRows.map((c) => [c[1], c[2], c[7]].join("|"))).toEqual([
+      "ETH|10d|PASS",
+      "BTC|5d|PASS",
+      "BTC|3d|WATCH",
+      "ETH|1d|FAIL",
+    ]);
     expect(screen.getByText("OOS Q5-Q1 (bps)")).toBeInTheDocument();
 
     // Copy for LLM + raw report fallback.
@@ -360,5 +400,53 @@ describe("Backtest", () => {
     );
     expect(writeText).toHaveBeenCalledWith(MOCK_FACTOR_RESULT.compact_report);
     expect(screen.getByText("Raw Factor Report")).toBeInTheDocument();
+  });
+
+  it("lazy-loads factor presets on tab entry and retries on failure", async () => {
+    const presetsMock = vi
+      .spyOn(api, "getFactorPresets")
+      .mockRejectedValue(new ApiError(500, "boom"));
+    renderBacktest();
+
+    // No fetch while the Strategy Backtest tab is showing.
+    expect(presetsMock).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Factor Board" }));
+    expect(presetsMock).toHaveBeenCalledTimes(1);
+
+    // Error banner + Retry; clicking Retry recovers the controls.
+    expect(
+      await screen.findByText(/Failed to load factor presets/),
+    ).toBeInTheDocument();
+    presetsMock.mockResolvedValue(MOCK_FACTOR_PRESETS);
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(presetsMock).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText("daily: ok")).toBeInTheDocument();
+  });
+
+  it("clears the previous report when a scan fails validation", async () => {
+    vi.spyOn(api, "getFactorPresets").mockResolvedValue(MOCK_FACTOR_PRESETS);
+    vi.spyOn(api, "runFactorScan").mockResolvedValue(MOCK_FACTOR_RESULT);
+    renderBacktest();
+    await userEvent.click(screen.getByRole("button", { name: "Factor Board" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Run Factor Scan" }),
+    );
+    expect((await screen.findAllByText("PASS")).length).toBeGreaterThan(0);
+
+    // Invalid override -> error, stale table and copy button gone.
+    fireEvent.change(screen.getByLabelText("funding_level.window"), {
+      target: { value: "abc" },
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Run Factor Scan" }),
+    );
+    expect(
+      screen.getByText("funding_level.window must be an integer"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("PASS")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Copy Factor Board for LLM" }),
+    ).not.toBeInTheDocument();
   });
 });

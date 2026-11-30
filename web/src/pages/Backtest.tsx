@@ -280,11 +280,13 @@ function fmtNum(v: number | string | null | undefined, digits = 3): string {
   return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "—";
 }
 
-function FactorBoard() {
+function FactorBoard({ active }: { active: boolean }) {
+  // Lazy: fetch on first tab entry; re-enabled entry retries when still unset.
   const presets = useQuery({
     queryKey: ["factor-presets"],
     queryFn: api.getFactorPresets,
     retry: false,
+    enabled: active,
   });
   const scan = useMutation({ mutationFn: api.runFactorScan });
   const [assets, setAssets] = useState<string[]>(["BTC", "ETH"]);
@@ -310,6 +312,7 @@ function FactorBoard() {
         if (v === "") continue;
         const n = Number(v);
         if (!Number.isInteger(n)) {
+          scan.reset();
           setScanError(`${f}.${k} must be an integer`);
           return;
         }
@@ -317,12 +320,20 @@ function FactorBoard() {
       }
     }
     setScanError(null);
-    scan.mutate({
-      assets,
-      horizons,
-      regime_filter: regime,
-      param_overrides: po,
-    });
+    scan.mutate(
+      {
+        assets,
+        horizons,
+        regime_filter: regime,
+        param_overrides: po,
+      },
+      {
+        onError: (e) => {
+          scan.reset();
+          setScanError(errorMessage(e));
+        },
+      },
+    );
   };
 
   const ranked = [...(res?.rows ?? [])].sort(
@@ -334,6 +345,12 @@ function FactorBoard() {
   return (
     <div className="card">
       <div className="card__title">Factor board</div>
+      {presets.isError ? (
+        <p className="error">
+          Failed to load factor presets: {errorMessage(presets.error)}{" "}
+          <button onClick={() => presets.refetch()}>Retry</button>
+        </p>
+      ) : null}
       {availability ? (
         <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
           {(["daily", "funding", "external_factors"] as const).map((name) => {
@@ -428,7 +445,6 @@ function FactorBoard() {
         {scan.isPending ? "Scanning…" : "Run Factor Scan"}
       </button>
       {scanError ? <p className="error">{scanError}</p> : null}
-      {scan.isError ? <p className="error">{errorMessage(scan.error)}</p> : null}
       {res ? (
         <>
           <div className="table-scroll" style={{ marginTop: 8 }}>
@@ -568,7 +584,7 @@ export function Backtest() {
       </div>
       {/* Both views stay mounted so tab switches keep scan/filter state. */}
       <div style={mode === "factors" ? undefined : { display: "none" }}>
-        <FactorBoard />
+        <FactorBoard active={mode === "factors"} />
       </div>
       <div
         className="backtest-layout"

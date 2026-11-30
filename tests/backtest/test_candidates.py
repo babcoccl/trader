@@ -162,12 +162,9 @@ def test_placebo_pvalue_predictive_vs_noise() -> None:
     idx = pd.date_range("2024-01-01", periods=500, freq="D")
     rng = np.random.default_rng(0)
     w = pd.DataFrame({"AAA-USD": rng.choice([-0.5, 0.0, 0.5], size=500)}, index=idx)
-    # Returns driven by yesterday's weight: the strategy's timing is real.
+    # Returns driven by the same day's applied weight: timing is real.
     r_pred = pd.DataFrame(
-        {
-            "AAA-USD": 0.01 * w["AAA-USD"].shift(1).fillna(0.0)
-            + rng.normal(0, 0.003, 500)
-        },
+        {"AAA-USD": 0.01 * w["AAA-USD"] + rng.normal(0, 0.003, 500)},
         index=idx,
     )
     p_pred = service.placebo_pvalue(r_pred, w)

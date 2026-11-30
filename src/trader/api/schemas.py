@@ -430,10 +430,11 @@ FactorRegime = Literal["all", "uptrend", "mixed", "downtrend"]
 class FactorBoardParams(BaseModel):
     """Factor board request: None/empty ``factors`` scores every spec."""
 
-    assets: list[str] = ["BTC", "ETH"]
-    horizons: list[int] = [1, 3, 5, 10]
+    # Bounded: the board scores assets x factors x horizons per request.
+    assets: list[str] = Field(default=["BTC", "ETH"], max_length=10)
+    horizons: list[int] = Field(default=[1, 3, 5, 10], max_length=10)
     regime_filter: FactorRegime = "all"
-    factors: list[str] | None = None
+    factors: list[str] | None = Field(default=None, max_length=50)
     param_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     start_date: str | None = None
     end_date: str | None = None

@@ -354,12 +354,28 @@ def fetch_farside_flows(url: str) -> dict[str, float]:
     return rows
 
 
+def _iso_day(text: str) -> str | None:
+    """Normalize a manual date to YYYY-MM-DD; None when unreadable."""
+    t = text.strip()
+    if not t:
+        return None
+    for fmt in (None, "%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%d %B %Y", "%d %b %Y"):
+        try:
+            day = (
+                datetime.fromisoformat(t) if fmt is None else datetime.strptime(t, fmt)
+            )
+            return day.strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
 def _merge_etf_csv(path: Path, data: dict[str, dict[str, float]]) -> None:
     """Merge a manual CSV: columns date,btc_etf_flow_musd,eth_etf_flow_musd."""
     with path.open(newline="") as f:
         for row in csv.DictReader(f):
-            day = row.get("date", "").strip()
-            if not day:
+            day = _iso_day(row.get("date") or "")
+            if day is None:
                 continue
             for field in FARSIDE:
                 raw = (row.get(field) or "").strip()

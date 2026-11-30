@@ -110,8 +110,10 @@ def main() -> None:
     if args.intraday_csv:
         service.INTRADAY_CSV = Path(args.intraday_csv)
 
-    start = args.start or "2018-04-01"
-    end = args.end or "2026-11-19"
+    # Only fall back when the flag was omitted: an explicit empty value
+    # must reach BacktestParams' date validation, not become a default.
+    start = args.start if args.start is not None else "2018-04-01"
+    end = args.end if args.end is not None else "2026-11-19"
     sleeve = args.strategy or args.preset
 
     if args.sweep_all:

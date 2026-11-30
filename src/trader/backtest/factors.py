@@ -297,7 +297,9 @@ def run_board(
     history, not NaN.
     """
     opens, closes = load_prices()
-    funding = service.load_funding()
+    # Pass the path explicitly: load_funding's default bound the bundled
+    # path at definition time, so a --funding-csv override needs this.
+    funding = service.load_funding(service.FUNDING_CSV)
     rmask = regime_mask(closes, regime_filter)
     period = closes.index >= (start or IS_START)
     rows: list[dict[str, Any]] = []

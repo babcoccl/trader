@@ -73,6 +73,9 @@ class BacktestResult:
     # Equity before caller-side adjustments (funding cashflows, idle-cash
     # yield): the series fee drag normalizes against. None means "equity".
     nav_equity: pd.Series | None = field(default=None, repr=False)
+    # Post-band weights actually held each day (set by run_weights; None
+    # elsewhere): the series the placebo gate permutes.
+    held_weights: pd.DataFrame | None = field(default=None, repr=False)
 
     def stats(
         self, start: str | None = None, end: str | None = None
@@ -158,6 +161,7 @@ def run_weights(
     cash = 1.0
     equity = pd.Series(index=idx, dtype=float)
     turnover = pd.Series(0.0, index=idx)
+    held: list[dict[str, float]] = []
     exposure = pd.Series(index=idx, dtype=float)
     fee_rate = cost.taker_fee + cost.slippage
     trades: list[TradeFill] = []
@@ -240,6 +244,9 @@ def run_weights(
                 - sum(units[s] * o[s] for s in symbols if not math.isnan(o[s]))
             )
             turnover[day] = traded / e
+        held.append(
+            {s: 0.0 if math.isnan(o[s]) else units[s] * o[s] / e for s in symbols}
+        )
         c = closes.loc[day].astype(float)
         value = sum(units[s] * c[s] for s in symbols if not math.isnan(c[s]))
         equity[day] = cash + value
@@ -252,6 +259,7 @@ def run_weights(
         exposure=exposure,
         trades=trades,
         nav_equity=equity,
+        held_weights=pd.DataFrame(held, index=idx),
     )
 
 

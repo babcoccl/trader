@@ -134,6 +134,15 @@ factor_router = APIRouter(
 @factor_router.get("/presets", response_model=FactorPresetsOut)
 def factor_presets() -> FactorPresetsOut:
     """Factor metadata, defaults, bounds and dataset availability."""
+    # ``daily`` describes the BTC/ETH price file run_board scores, not the
+    # multi-asset fixture used by strategy backtests.
+    _, closes = factor_board.load_prices()
+    availability = data_availability()
+    availability["daily"] = {
+        "status": "ok",
+        "start": str(closes.index[0].date()),
+        "end": str(closes.index[-1].date()),
+    }
     return FactorPresetsOut(
         factors={
             name: {
@@ -146,7 +155,7 @@ def factor_presets() -> FactorPresetsOut:
         default_horizons=list(factor_board.HORIZONS),
         assets=["BTC", "ETH"],
         regimes=["all", "uptrend", "mixed", "downtrend"],
-        data_availability=data_availability(),
+        data_availability=availability,
     )
 
 

@@ -446,6 +446,17 @@ class FactorBoardParams(BaseModel):
             date.fromisoformat(v)
         return v
 
+    @field_validator("param_overrides")
+    @classmethod
+    def _valid_overrides(
+        cls, v: dict[str, dict[str, Any]]
+    ) -> dict[str, dict[str, Any]]:
+        # Deferred import: factors -> service -> schemas would be a cycle.
+        from trader.backtest.factors import validate_param_overrides
+
+        validate_param_overrides(v)
+        return v
+
 
 class FactorScoreRow(BaseModel):
     factor: str

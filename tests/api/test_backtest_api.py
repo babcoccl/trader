@@ -274,6 +274,25 @@ def test_factor_board_endpoint(client: TestClient) -> None:
         assert row["verdict"] in ("PASS", "WATCH", "FAIL", "insufficient")
 
 
+def test_factor_board_param_overrides_422(client: TestClient) -> None:
+    _login(client)
+    r = client.post(
+        "/api/backtest/factors",
+        json={
+            "assets": ["BTC"],
+            "param_overrides": {"stablecoin_supply_chg": {"window": -30}},
+        },
+    )
+    assert r.status_code == 422
+
+
+def test_factor_presets_daily_matches_board_range(client: TestClient) -> None:
+    _login(client)
+    presets = client.get("/api/backtest/factors/presets").json()
+    board = client.post("/api/backtest/factors", json={"assets": ["BTC"]}).json()
+    assert presets["data_availability"]["daily"]["end"] == board["data_range"]["end"]
+
+
 def test_factor_board_requires_login(client: TestClient) -> None:
     assert client.get("/api/backtest/factors/presets").status_code == 401
     assert client.post("/api/backtest/factors", json={}).status_code == 401

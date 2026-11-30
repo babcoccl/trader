@@ -197,6 +197,43 @@ def test_g6_placebo_in_candidate_gates() -> None:
     assert p is None or 0.0 <= p <= 1.0
 
 
+def test_run_board_rejects_out_of_bounds_override() -> None:
+    from trader.backtest import factors
+
+    with pytest.raises(ValueError, match="outside"):
+        factors.run_board(
+            assets=("BTC",),
+            param_overrides={"stablecoin_supply_chg": {"window": -30}},
+        )
+    with pytest.raises(ValueError, match="unknown factor"):
+        factors.run_board(
+            assets=("BTC",),
+            param_overrides={"not_a_factor": {"window": 5}},
+        )
+
+
+def test_placebo_scores_realized_held_weights(monkeypatch) -> None:
+    """Two runs differing only in rebalance_band pass different realized
+    weight series into placebo_pvalue (held positions, not targets)."""
+    seen: list[pd.DataFrame] = []
+    real = service.placebo_pvalue
+
+    def spy(returns: pd.DataFrame, weights: pd.DataFrame, **kw) -> float:
+        seen.append(weights)
+        return real(returns, weights, **kw)
+
+    monkeypatch.setattr(service, "placebo_pvalue", spy)
+    for band in (0.05, 0.30):
+        service.execute_backtest(
+            _params(
+                strategy_sleeve="regime_composite",
+                params={"rebalance_band": band},
+            )
+        )
+    assert len(seen) == 2
+    assert not seen[0].equals(seen[1])
+
+
 def test_candidate_missing_data_graceful(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(service, "load_funding", lambda *a: None)
     result = service.execute_backtest(

@@ -697,7 +697,12 @@ def placebo_pvalue(
     structure, and re-times it against the same asset returns. The
     p-value is the share of randomly re-timed runs whose mean daily
     return matches or beats the real one. ``weights`` is the applied
-    (already shifted) series, as ``engine.BacktestResult.weights`` holds.
+    (post-band held) series the engine actually held each day.
+
+    Exact enumeration over all ``T`` circular shifts uses denominator
+    ``T`` when ``T <= n_runs + 1``; longer windows Monte-Carlo sample
+    ``n_runs`` shifts with replacement and use ``(1 + count) /
+    (n_runs + 1)``.
     """
     if len(returns) < 2 or weights.empty:
         return 1.0
@@ -815,11 +820,14 @@ def _compact(
 
     placebo_p: float | None = None
     oos_idx = equity.index[equity.index >= pd.Timestamp("2022-01-01")]
-    if closes is not None and not result.weights.empty and len(oos_idx) > 30:
+    # Held post-band positions, not pre-band targets: changing only the
+    # rebalance band changes the realized series the gate scores.
+    held = result.held_weights if result.held_weights is not None else result.weights
+    if closes is not None and not held.empty and len(oos_idx) > 30:
         # Only the backtest's own OOS days enter the permutation: days the
         # run never covered would re-time weights it never held.
-        oos_rets = closes[result.weights.columns].pct_change().reindex(oos_idx)
-        oos_w = result.weights.reindex(oos_idx)
+        oos_rets = closes[held.columns].pct_change().reindex(oos_idx)
+        oos_w = held.reindex(oos_idx)
         placebo_p = placebo_pvalue(oos_rets, oos_w)
         gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
     else:

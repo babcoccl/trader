@@ -289,12 +289,6 @@ def run_board(
     period = np.ones(len(closes.index), dtype=bool)
     if start is not None:
         period &= closes.index >= start
-    if end is not None:
-        period &= closes.index <= end
-    splits = {
-        "oos_2022_plus": (closes.index >= IS_END) & period,
-        "full": period,
-    }
     rows: list[dict[str, Any]] = []
     for asset in assets:
         col = f"{asset}-USD"
@@ -305,14 +299,20 @@ def run_board(
         for fname, fvals in factors.items():
             for h in horizons:
                 fwd = forward_returns(open_col, closes[col], h)
-                # IS entries stop h days early so an in-sample forward
-                # return never reads an out-of-sample exit price.
+                # Entries stop h days before each boundary so a scored
+                # forward return never exits past the holdout start or
+                # the requested end date.
+                end_ok = np.ones(len(closes.index), dtype=bool)
+                if end is not None:
+                    end_ok = closes.index <= pd.Timestamp(end) - pd.Timedelta(days=h)
                 masks = {
                     "is_2018_2021": (
                         closes.index < pd.Timestamp(IS_END) - pd.Timedelta(days=h)
                     )
+                    & end_ok
                     & period,
-                    **splits,
+                    "oos_2022_plus": (closes.index >= IS_END) & end_ok & period,
+                    "full": end_ok & period,
                 }
                 stats = {
                     split: _score_row(fvals, fwd, rmask & m, h)

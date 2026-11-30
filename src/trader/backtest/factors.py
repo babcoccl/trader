@@ -94,7 +94,9 @@ def _coinbase_premium_z(
 
 
 def _stablecoin_supply_chg(ext: pd.Series, window: int = 30) -> pd.Series:
-    return ext.pct_change(window)
+    # fill_method=None: gaps and the post-series tail stay NaN instead of
+    # scoring changes against forward-filled stale supply.
+    return ext.pct_change(window, fill_method=None)
 
 
 def _etf_flow_streak(ext: pd.Series, window: int = 5, lookback: int = 30) -> pd.Series:

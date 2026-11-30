@@ -195,15 +195,15 @@ def funding_downtrend_weights(
     when ``funding_zscore`` is set, when the z-score of the
     ``funding_window_days`` rolling mean against a ``funding_zscore_lookback``
     rolling mean/std is below it. ``gate_column`` picks which column's rule
-    count gates entries; the default is the first column (BTC in Check 1
-    ordering). ``sma_periods`` picks which SMA trio the gate's rule count
+    count gates entries; the default is BTC-USD when present, else the
+    first column. ``sma_periods`` picks which SMA trio the gate's rule count
     uses; callers pick it to match their regime labels.
     """
     # The engine loads rates as Decimal; strategy math is float.
     funding = funding.astype(float)
     symbols = assets or [c.split("-")[0] for c in closes.columns]
     cols = [f"{a}-USD" for a in symbols if f"{a}-USD" in closes.columns]
-    gate_col = gate_column or (cols[0] if cols else None)
+    gate_col = gate_column or (_regime_column(closes, "BTC") if cols else None)
     gate = (
         gate_col is not None and rules_on(closes[gate_col], sma_periods) <= max_rules
         if cols

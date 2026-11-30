@@ -284,6 +284,31 @@ def test_g2_regime_anchored_to_btc() -> None:
     assert a["gates"]["G2_NON_UPTREND"] == b["gates"]["G2_NON_UPTREND"]
 
 
+def test_trend_long_short_fut_asset_order_invariant() -> None:
+    """Regime anchor is BTC-USD whenever present: [ETH, BTC] gives the
+    same signal, metrics and G2 as [BTC, ETH]."""
+    a = service.execute_backtest(
+        _params(
+            strategy_sleeve="trend_long_short_fut",
+            asset_universe=["BTC-USD", "ETH-USD"],
+            params={},
+        )
+    )
+    b = service.execute_backtest(
+        _params(
+            strategy_sleeve="trend_long_short_fut",
+            asset_universe=["ETH-USD", "BTC-USD"],
+            params={},
+        )
+    )
+    assert a.summary_metrics == b.summary_metrics
+    assert a.compact_summary["oos_regimes"] == b.compact_summary["oos_regimes"]
+    assert (
+        a.compact_summary["gates"]["G2_NON_UPTREND"]
+        == b.compact_summary["gates"]["G2_NON_UPTREND"]
+    )
+
+
 def test_coinbase_premium_missing_factors(monkeypatch) -> None:
     monkeypatch.setattr(service, "load_factors", lambda *a: None)
     result = service.execute_backtest(

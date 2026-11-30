@@ -25,6 +25,11 @@ from trader.strategy.sleeves import (
 BTC = "BTC-USD"
 
 
+def regime_anchor(closes: pd.DataFrame) -> pd.Series:
+    """The series regime labels are computed on: BTC-USD when present."""
+    return closes["BTC-USD"] if "BTC-USD" in closes.columns else closes.iloc[:, 0]
+
+
 def cross_sectional_momentum_weights(
     closes: pd.DataFrame,
     vol_target: float = 0.70,
@@ -95,8 +100,8 @@ def trend_long_short_fut_weights(
     ``-short_weight * funding_rate`` summed over assets.
     """
     symbols = list(closes.columns)
-    btc = symbols[0]
-    on = rules_on(closes[btc])
+    anchor = regime_anchor(closes)
+    on = rules_on(anchor)
     vols = {s: sizing.annual_vol(closes[s]) for s in symbols}
 
     long_w = pd.DataFrame(index=closes.index, columns=symbols, dtype=float)
@@ -115,9 +120,12 @@ def trend_long_short_fut_weights(
         scale = (short_vol_target / vols[s]).clip(upper=1.0).fillna(0.0)
         short_w[s] = -scale / n
     veto = pd.Series(False, index=closes.index)
-    if veto_neg_funding and funding is not None and btc in funding.columns:
+    if veto_neg_funding and funding is not None and anchor.name in funding.columns:
         veto = (
-            (funding[btc].rolling(funding_window_days, min_periods=1).mean() < 0)
+            (
+                funding[anchor.name].rolling(funding_window_days, min_periods=1).mean()
+                < 0
+            )
             .reindex(closes.index)
             .fillna(False)
         )
@@ -175,7 +183,7 @@ def coinbase_premium_weights(
         raise ValueError(f"unknown regime_filter {regime_filter!r}")
 
     symbols = assets or ["BTC", "ETH"]
-    anchor = closes["BTC-USD"] if "BTC-USD" in closes.columns else closes.iloc[:, 0]
+    anchor = regime_anchor(closes)
     labels = rules_on(anchor).map(regime.trend)
     if regime_filter == "all":
         eligible = pd.Series(True, index=closes.index)

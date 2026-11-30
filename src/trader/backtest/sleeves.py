@@ -13,6 +13,9 @@ import pandas as pd
 
 from trader.strategy import ensemble, regime, sizing
 from trader.strategy.sleeves import (
+    _regime_column as _regime_column,
+)
+from trader.strategy.sleeves import (
     funding_downtrend_weights as funding_downtrend_weights,
 )
 from trader.strategy.sleeves import (
@@ -315,9 +318,7 @@ def regime_composite_weights(
         dip_weight=dip_weight,
         regime_symbol=regime_symbol,
     )
-    # Premium weights are non-zero only on mixed days, where the composite
-    # is flat in cash mode, so adding them lands exactly on mixed rows.
-    w = w + coinbase_premium_weights(
+    pw = coinbase_premium_weights(
         closes,
         external,
         window=premium_window,
@@ -331,6 +332,14 @@ def regime_composite_weights(
         assets=premium_assets
         or [c.split("-")[0].split("/")[0] for c in closes.columns],
     )
+    # The composite's mixed days can differ from the premium leg's own
+    # labels when rule_set="20_100": mask to the composite's regimes so
+    # weight lands only on rows the composite calls mixed (flat in cash
+    # mode), never on uptrend/downtrend rows.
+    sma_periods = (50, 100, 200) if rule_set == "50_200" else (20, 50, 100)
+    on = rules_on(closes[_regime_column(closes, regime_symbol)], sma_periods)
+    pw.loc[on.map(regime.trend) != "mixed"] = 0.0
+    w = w + pw
     gross = w.sum(axis=1)
     w.loc[gross > 1.0] = w.loc[gross > 1.0].div(gross.loc[gross > 1.0], axis=0)
     return w

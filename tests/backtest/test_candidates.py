@@ -175,6 +175,15 @@ def test_placebo_pvalue_predictive_vs_noise() -> None:
     assert p_noise > 0.20
 
 
+def test_placebo_pvalue_exact_on_short_window() -> None:
+    """n-1 <= n_runs: every circular shift is enumerated exactly."""
+    idx = pd.date_range("2024-01-01", periods=3, freq="D")
+    w = pd.DataFrame({"AAA-USD": [1.0, 0.0, 0.0]}, index=idx)
+    r = pd.DataFrame({"AAA-USD": [0.1, -0.1, 0.0]}, index=idx)
+    # Neither of the 2 shifts beats the real 0.1: exact p = (1+0)/3.
+    assert service.placebo_pvalue(r, w) == pytest.approx(1 / 3)
+
+
 def test_g6_placebo_in_candidate_gates() -> None:
     result = service.execute_backtest(
         _params(strategy_sleeve="regime_composite", params={})

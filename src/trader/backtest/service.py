@@ -705,13 +705,18 @@ def placebo_pvalue(
     w = weights.reindex(returns.index).fillna(0.0).to_numpy(dtype=float)
     real = float((w * r).sum(axis=1).mean())
     n = len(r)
-    rng = np.random.default_rng(seed)
+    # Exact enumeration when every possible shift fits the budget; random
+    # shifts with replacement otherwise.
+    if n - 1 <= n_runs:
+        offsets = np.arange(1, n)
+    else:
+        rng = np.random.default_rng(seed)
+        offsets = rng.integers(1, n, size=n_runs)
     beats = 0
-    for _ in range(n_runs):
-        k = int(rng.integers(1, n))
-        if float((np.roll(w, k, axis=0) * r).sum(axis=1).mean()) >= real:
+    for k in offsets:
+        if float((np.roll(w, int(k), axis=0) * r).sum(axis=1).mean()) >= real:
             beats += 1
-    return (1 + beats) / (n_runs + 1)
+    return (1 + beats) / (len(offsets) + 1)
 
 
 def _compact(

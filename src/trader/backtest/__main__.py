@@ -65,6 +65,7 @@ def main() -> None:
         "--regime", choices=["all", "uptrend", "mixed", "downtrend"], default="all"
     )
     parser.add_argument("--factor-params", help="JSON dict of factor param overrides")
+    parser.add_argument("--factors-csv", help="factors_daily.csv path")
     args = parser.parse_args()
 
     if args.data and args.cost:
@@ -78,6 +79,8 @@ def main() -> None:
 
         if args.funding_csv:
             service.FUNDING_CSV = Path(args.funding_csv)
+        if args.factors_csv:
+            service.FACTORS_CSV = Path(args.factors_csv)
         board_rows = factors.run_board(
             assets=tuple(
                 a.strip().upper() for a in args.assets.split(",") if a.strip()

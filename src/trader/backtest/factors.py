@@ -21,6 +21,7 @@ from trader.strategy import regime
 from trader.strategy.sleeves import rules_on
 
 HORIZONS: tuple[int, ...] = (1, 3, 5, 10)
+IS_START = "2018-04-01"  # in-sample lower bound (Studies 1-4 convention)
 IS_END = "2022-01-01"  # in-sample: < 2022, out-of-sample: >= 2022
 MIN_OBS = 30
 FactorFn = Callable[..., pd.Series]
@@ -217,6 +218,13 @@ def _spearman(f: pd.Series, r: pd.Series) -> tuple[float, int]:
     return ic, n
 
 
+def _clean(v: float | int) -> float | int | None:
+    """Non-finite scores become ``None`` so JSON output stays strict."""
+    if isinstance(v, float) and not np.isfinite(v):
+        return None
+    return v
+
+
 def _verdict(is_ic: float, oos_ic: float, oos_t_eff: float, oos_spread: float) -> str:
     if not (np.isfinite(is_ic) and np.isfinite(oos_ic) and np.isfinite(oos_t_eff)):
         return "insufficient"
@@ -282,13 +290,16 @@ def run_board(
     start: str | None = None,
     end: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Score every (factor, asset, horizon) across IS/OOS/full splits."""
+    """Score every (factor, asset, horizon) across IS/OOS/full splits.
+
+    ``start`` bounds only scored entries (default ``IS_START``): factors
+    still warm up on the full bundled history so early scores use real
+    history, not NaN.
+    """
     opens, closes = load_prices()
     funding = service.load_funding()
     rmask = regime_mask(closes, regime_filter)
-    period = np.ones(len(closes.index), dtype=bool)
-    if start is not None:
-        period &= closes.index >= start
+    period = closes.index >= (start or IS_START)
     rows: list[dict[str, Any]] = []
     for asset in assets:
         col = f"{asset}-USD"
@@ -307,7 +318,8 @@ def run_board(
                     end_ok = closes.index <= pd.Timestamp(end) - pd.Timedelta(days=h)
                 masks = {
                     "is_2018_2021": (
-                        closes.index < pd.Timestamp(IS_END) - pd.Timedelta(days=h)
+                        (closes.index >= IS_START)
+                        & (closes.index < pd.Timestamp(IS_END) - pd.Timedelta(days=h))
                     )
                     & end_ok
                     & period,
@@ -319,24 +331,25 @@ def run_board(
                     for split, m in masks.items()
                 }
                 is_s, oos_s = stats["is_2018_2021"], stats["oos_2022_plus"]
+                verdict = _verdict(
+                    float(is_s["ic"]),
+                    float(oos_s["ic"]),
+                    float(oos_s["t_eff"]),
+                    float(oos_s["q5_q1_bps"]),
+                )
                 rows.append(
                     {
                         "factor": fname,
                         "asset": asset,
                         "h": h,
-                        "is_ic": is_s["ic"],
-                        "is_t_eff": is_s["t_eff"],
-                        "oos_ic": oos_s["ic"],
-                        "oos_t_eff": oos_s["t_eff"],
+                        "is_ic": _clean(is_s["ic"]),
+                        "is_t_eff": _clean(is_s["t_eff"]),
+                        "oos_ic": _clean(oos_s["ic"]),
+                        "oos_t_eff": _clean(oos_s["t_eff"]),
                         "oos_n": oos_s["n_obs"],
-                        "oos_q5_q1_bps": oos_s["q5_q1_bps"],
-                        "full_ic": stats["full"]["ic"],
-                        "verdict": _verdict(
-                            float(is_s["ic"]),
-                            float(oos_s["ic"]),
-                            float(oos_s["t_eff"]),
-                            float(oos_s["q5_q1_bps"]),
-                        ),
+                        "oos_q5_q1_bps": _clean(oos_s["q5_q1_bps"]),
+                        "full_ic": _clean(stats["full"]["ic"]),
+                        "verdict": verdict,
                     }
                 )
     return rows
@@ -361,7 +374,7 @@ def render_compact(
         rows,
         key=lambda r: (
             _VERDICT_RANK.get(str(r["verdict"]), 9),
-            -abs(float(r["oos_t_eff"])) if np.isfinite(r["oos_t_eff"]) else 0.0,
+            -abs(r["oos_t_eff"]) if isinstance(r["oos_t_eff"], float) else 0.0,
         ),
     )
     lines = [
@@ -390,5 +403,5 @@ def render_compact(
             for r in ranked[:top]
         ],
     }
-    lines.append("compact_json: " + json.dumps(compact, default=str))
+    lines.append("compact_json: " + json.dumps(compact, default=str, allow_nan=False))
     return "\n".join(lines)

@@ -1,5 +1,6 @@
 """Factor board: causality, scoring and CLI smoke tests."""
 
+import json
 import subprocess
 import sys
 
@@ -83,3 +84,68 @@ def test_factor_board_cli_compact() -> None:
     assert "factor | asset | h |" in proc.stdout
     assert "compact_json:" in proc.stdout
     assert "verdict" in proc.stdout
+
+
+def _strict_loads(text: str) -> object:
+    def _bad_const(v: str) -> None:
+        raise ValueError(f"non-strict constant {v}")
+
+    return json.loads(text, parse_constant=_bad_const)
+
+
+def test_undefined_scores_serialize_strict_json() -> None:
+    overrides = {"vol_term_ratio": {"short": 30, "long": 30}}
+    rows = factors.run_board(assets=("BTC",), horizons=(1,), param_overrides=overrides)
+    _strict_loads(json.dumps(rows, allow_nan=False))
+    block = factors.render_compact(rows, "all").split("compact_json: ", 1)[1]
+    _strict_loads(block)
+    vtr = next(r for r in rows if r["factor"] == "vol_term_ratio")
+    assert vtr["oos_ic"] is None
+    assert vtr["verdict"] in ("FAIL", "insufficient")
+
+
+def test_default_start_matches_cli_and_excludes_2017() -> None:
+    direct = factors.run_board()
+    explicit = factors.run_board(start="2018-04-01")
+    assert direct == explicit
+    proc = subprocess.run(
+        [sys.executable, "-m", "trader.backtest", "--factor-board", "--format", "json"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == direct
+
+
+def test_spaced_asset_list_keeps_every_asset() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "trader.backtest",
+            "--factor-board",
+            "--assets",
+            "BTC, ETH",
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert {r["asset"] for r in json.loads(proc.stdout)} == {"BTC", "ETH"}
+
+
+def test_end_cutoff_excludes_post_end_exits(monkeypatch: pytest.MonkeyPatch) -> None:
+    opens, closes = factors.load_prices()
+    cutoff = "2020-06-30"
+    rows_clean = factors.run_board(end=cutoff, horizons=(1, 5, 10))
+
+    opens_mut = opens.copy()
+    closes_mut = closes.copy()
+    tail = closes.index > pd.Timestamp(cutoff)
+    opens_mut.loc[tail] = opens.loc[tail] * 1000
+    closes_mut.loc[tail] = closes.loc[tail] * 1000
+    monkeypatch.setattr(factors, "load_prices", lambda: (opens_mut, closes_mut))
+    rows_mut = factors.run_board(end=cutoff, horizons=(1, 5, 10))
+    assert rows_mut == rows_clean

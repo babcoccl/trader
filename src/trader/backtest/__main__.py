@@ -53,8 +53,8 @@ def main() -> None:
     parser.add_argument(
         "--format", choices=["compact", "json", "full"], default="compact"
     )
-    parser.add_argument("--start", default="2018-04-01")
-    parser.add_argument("--end", default="2026-11-19")
+    parser.add_argument("--start")
+    parser.add_argument("--end")
     parser.add_argument("--capital", type=float, default=10_000.0)
     parser.add_argument("--funding-csv", help="funding_daily.csv path")
     parser.add_argument("--intraday-csv", help="intraday 1h CSV path")
@@ -79,8 +79,12 @@ def main() -> None:
         if args.funding_csv:
             service.FUNDING_CSV = Path(args.funding_csv)
         board_rows = factors.run_board(
-            assets=tuple(args.assets.split(",")),
-            horizons=tuple(int(h) for h in args.horizons.split(",")),
+            assets=tuple(
+                a.strip().upper() for a in args.assets.split(",") if a.strip()
+            ),
+            horizons=tuple(
+                int(h.strip()) for h in args.horizons.split(",") if h.strip()
+            ),
             regime_filter=args.regime,
             param_overrides=json.loads(args.factor_params)
             if args.factor_params
@@ -89,7 +93,7 @@ def main() -> None:
             end=args.end,
         )
         if args.format == "json":
-            print(json.dumps(board_rows, default=str, indent=2))
+            print(json.dumps(board_rows, default=str, indent=2, allow_nan=False))
         else:
             print(factors.render_compact(board_rows, args.regime))
         return
@@ -106,14 +110,16 @@ def main() -> None:
     if args.intraday_csv:
         service.INTRADAY_CSV = Path(args.intraday_csv)
 
+    start = args.start or "2018-04-01"
+    end = args.end or "2026-11-19"
     sleeve = args.strategy or args.preset
 
     if args.sweep_all:
         sweep = _run_sweep(
             BacktestSweepParams(
                 base=BacktestParams(
-                    start_date=args.start,
-                    end_date=args.end,
+                    start_date=start,
+                    end_date=end,
                     starting_capital=args.capital,
                     execution_mode=args.exec_mode,
                     combine_trend=args.combine_trend,
@@ -136,8 +142,8 @@ def main() -> None:
     result = service.execute_backtest(
         BacktestParams(
             strategy_sleeve=sleeve,
-            start_date=args.start,
-            end_date=args.end,
+            start_date=start,
+            end_date=end,
             starting_capital=args.capital,
             fee_tier=args.fee_tier,
             execution_mode=args.exec_mode,

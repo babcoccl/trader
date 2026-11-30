@@ -785,7 +785,8 @@ def _compact(
     if closes is not None and not oos.empty:
         from trader.backtest.sleeves import rules_on
 
-        on = rules_on(closes.iloc[:, 0])
+        anchor = closes["BTC-USD"] if "BTC-USD" in closes.columns else closes.iloc[:, 0]
+        on = rules_on(anchor)
         labels = on.map(regime.trend).reindex(equity.index)
         for label in ("uptrend", "mixed", "downtrend"):
             mask = labels.loc["2022-01-01":] == label

@@ -263,6 +263,27 @@ def test_coinbase_premium_hold_cooldown_and_regime() -> None:
     assert (series.loc[first:] == 0.25).all()
 
 
+def test_g2_regime_anchored_to_btc() -> None:
+    """Asset order must not change regime attribution: BTC anchors the
+    oos_regimes split whenever it is in the universe."""
+    a = service.execute_backtest(
+        _params(
+            strategy_sleeve="coinbase_premium",
+            asset_universe=["BTC-USD", "ETH-USD"],
+            params={},
+        )
+    ).compact_summary
+    b = service.execute_backtest(
+        _params(
+            strategy_sleeve="coinbase_premium",
+            asset_universe=["ETH-USD", "BTC-USD"],
+            params={},
+        )
+    ).compact_summary
+    assert a["oos_regimes"] == b["oos_regimes"]
+    assert a["gates"]["G2_NON_UPTREND"] == b["gates"]["G2_NON_UPTREND"]
+
+
 def test_coinbase_premium_missing_factors(monkeypatch) -> None:
     monkeypatch.setattr(service, "load_factors", lambda *a: None)
     result = service.execute_backtest(

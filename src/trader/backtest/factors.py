@@ -83,7 +83,12 @@ def _funding_zscore(
 def _dow_return_bias(close: pd.Series, weeks: int = 26) -> pd.Series:
     ret = close.pct_change()
     dow = cast(pd.DatetimeIndex, ret.index).day_of_week
-    return ret.groupby(dow).transform(lambda s: s.rolling(weeks, min_periods=4).mean())
+    # Mean of the prior ``weeks`` same-weekday returns, computed inside each
+    # weekday group so day D reads weekday(D)'s own history through D-1.
+    # Already causal: the runner must not shift it again.
+    return ret.groupby(dow).transform(
+        lambda s: s.shift(1).rolling(weeks, min_periods=4).mean()
+    )
 
 
 # name -> (category, default params, param bounds, fn). ``fn`` is called
@@ -146,6 +151,7 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
     },
     "dow_return_bias": {
         "category": "calendar",
+        "causal": True,  # fn shifts inside the weekday group
         "params": {"weeks": 26},
         "bounds": {"weeks": [8, 52]},
         "fn": _dow_return_bias,
@@ -190,7 +196,7 @@ def compute_asset_factors(
             if col not in closes.columns:
                 continue
             raw = spec["fn"](closes[col], **params)
-        out[name] = raw.shift(1)
+        out[name] = raw if spec.get("causal") else raw.shift(1)
     return out
 
 
@@ -273,15 +279,21 @@ def run_board(
     horizons: tuple[int, ...] = HORIZONS,
     regime_filter: str = "all",
     param_overrides: dict[str, dict[str, Any]] | None = None,
+    start: str | None = None,
+    end: str | None = None,
 ) -> list[dict[str, Any]]:
     """Score every (factor, asset, horizon) across IS/OOS/full splits."""
     opens, closes = load_prices()
     funding = service.load_funding()
     rmask = regime_mask(closes, regime_filter)
+    period = np.ones(len(closes.index), dtype=bool)
+    if start is not None:
+        period &= closes.index >= start
+    if end is not None:
+        period &= closes.index <= end
     splits = {
-        "is_2018_2021": closes.index < IS_END,
-        "oos_2022_plus": closes.index >= IS_END,
-        "full": np.ones(len(closes.index), dtype=bool),
+        "oos_2022_plus": (closes.index >= IS_END) & period,
+        "full": period,
     }
     rows: list[dict[str, Any]] = []
     for asset in assets:
@@ -293,9 +305,18 @@ def run_board(
         for fname, fvals in factors.items():
             for h in horizons:
                 fwd = forward_returns(open_col, closes[col], h)
+                # IS entries stop h days early so an in-sample forward
+                # return never reads an out-of-sample exit price.
+                masks = {
+                    "is_2018_2021": (
+                        closes.index < pd.Timestamp(IS_END) - pd.Timedelta(days=h)
+                    )
+                    & period,
+                    **splits,
+                }
                 stats = {
                     split: _score_row(fvals, fwd, rmask & m, h)
-                    for split, m in splits.items()
+                    for split, m in masks.items()
                 }
                 is_s, oos_s = stats["is_2018_2021"], stats["oos_2022_plus"]
                 rows.append(

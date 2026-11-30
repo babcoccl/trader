@@ -72,8 +72,12 @@ def main() -> None:
         return
 
     if args.factor_board:
-        from trader.backtest import factors
+        from pathlib import Path
 
+        from trader.backtest import factors, service
+
+        if args.funding_csv:
+            service.FUNDING_CSV = Path(args.funding_csv)
         board_rows = factors.run_board(
             assets=tuple(args.assets.split(",")),
             horizons=tuple(int(h) for h in args.horizons.split(",")),
@@ -81,6 +85,8 @@ def main() -> None:
             param_overrides=json.loads(args.factor_params)
             if args.factor_params
             else None,
+            start=args.start,
+            end=args.end,
         )
         if args.format == "json":
             print(json.dumps(board_rows, default=str, indent=2))

@@ -579,6 +579,7 @@ def _execute_candidate(
         bench,
         prices,
         primary,
+        opens=opens if preset["kind"] != "intraday" else None,
         closes=closes if preset["kind"] != "intraday" else None,
         combined=combined,
         tier=tier,
@@ -727,6 +728,7 @@ def placebo_pvalue(
 def _compact(
     params: BacktestParams,
     result: engine.BacktestResult,
+    opens: pd.DataFrame | None,
     closes: pd.DataFrame | None,
     combined: tuple[pd.Series, engine.BacktestResult] | None,
     tier: str,
@@ -823,10 +825,18 @@ def _compact(
     # Held post-band positions, not pre-band targets: changing only the
     # rebalance band changes the realized series the gate scores.
     held = result.held_weights if result.held_weights is not None else result.weights
-    if closes is not None and not held.empty and len(oos_idx) > 30:
+    if (
+        closes is not None
+        and opens is not None
+        and not held.empty
+        and len(oos_idx) > 30
+    ):
         # Only the backtest's own OOS days enter the permutation: days the
-        # run never covered would re-time weights it never held.
-        oos_rets = closes[held.columns].pct_change().reindex(oos_idx)
+        # run never covered would re-time weights it never held. Positions
+        # are established at the open, so held weights earn the open->close
+        # move, not the close->close one (which would credit newly traded
+        # positions with the preceding overnight return).
+        oos_rets = (closes[held.columns] / opens[held.columns] - 1.0).reindex(oos_idx)
         oos_w = held.reindex(oos_idx)
         placebo_p = placebo_pvalue(oos_rets, oos_w)
         gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
@@ -942,12 +952,13 @@ def _wrap_result(
     prices: pd.Series,
     primary: str,
     *,
+    opens: pd.DataFrame | None,
     closes: pd.DataFrame | None,
     combined: tuple[pd.Series, engine.BacktestResult] | None,
     tier: str,
     data_status: str,
 ) -> BacktestResult:
-    compact = _compact(params, result, closes, combined, tier, data_status)
+    compact = _compact(params, result, opens, closes, combined, tier, data_status)
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)
     years = _elapsed_years(equity.index)

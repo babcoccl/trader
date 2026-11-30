@@ -98,11 +98,18 @@ def _stablecoin_supply_chg(ext: pd.Series, window: int = 30) -> pd.Series:
 
 
 def _etf_flow_streak(ext: pd.Series, window: int = 5, lookback: int = 30) -> pd.Series:
-    # Flows exist only on ETF trading days; missing days are zero-flow days.
+    # Flows exist only on ETF trading days; missing days inside the
+    # reported range are zero-flow days. Days before the first
+    # observation stay NaN so the factor never scores synthetic zeros.
+    first = ext.first_valid_index()
+    if first is None:
+        return ext
     flow = ext.fillna(0.0)
-    return flow.rolling(window, min_periods=1).sum() / flow.rolling(
-        lookback, min_periods=window
-    ).std()
+    flow[flow.index < first] = np.nan
+    return (
+        flow.rolling(window, min_periods=1).sum()
+        / flow.rolling(lookback, min_periods=window).std()
+    )
 
 
 def _dow_return_bias(close: pd.Series, weeks: int = 26) -> pd.Series:

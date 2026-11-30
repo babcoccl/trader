@@ -173,7 +173,7 @@ def _fake_factor_http(mod, monkeypatch: pytest.MonkeyPatch, urls: list[str]):
     def fake_get(url: str):
         urls.append(url)
         if "coinbase" in url:
-            return [[1_600_000_000, 1.0, 1.0, 1.0, 50_000.0, 1.0]]
+            return [[1_592_006_400, 1.0, 1.0, 1.0, 50_000.0, 1.0]]
         return [
             {
                 "date": "1700000000",

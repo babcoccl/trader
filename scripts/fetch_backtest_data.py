@@ -261,6 +261,7 @@ def fetch_coinbase_close(product: str, clock: Clock | None = None) -> dict[str, 
     rows: dict[str, float] = {}
     clock = clock or SystemClock()
     end = clock.now()
+    today_s = int(end.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     start = FACTORS_START
     while start < end:
         chunk_end = min(start + timedelta(days=CB_CHUNK_DAYS), end)
@@ -270,6 +271,8 @@ def fetch_coinbase_close(product: str, clock: Clock | None = None) -> dict[str, 
         )
         # [time, low, high, open, close, volume], newest first.
         for c in candles:
+            if int(c[0]) >= today_s:  # still-open day
+                continue
             day = datetime.fromtimestamp(int(c[0]), tz=UTC).strftime("%Y-%m-%d")
             rows[day] = float(c[4])
         start = chunk_end

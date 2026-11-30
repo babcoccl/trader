@@ -3,7 +3,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "../api/client";
-import type { BacktestResult, BacktestSweepResult } from "../api/client";
+import type {
+  BacktestResult,
+  BacktestSweepResult,
+  FactorBoardResult,
+  FactorPresets,
+} from "../api/client";
 import { Backtest } from "../pages/Backtest";
 
 function renderBacktest() {
@@ -90,6 +95,60 @@ const MOCK_COMPACT_RESULT: BacktestResult = {
     },
   },
   compact_report: "# funding_downtrend @ adv2_spot (maker)\nsummary",
+};
+
+const MOCK_FACTOR_PRESETS: FactorPresets = {
+  factors: {
+    funding_level: {
+      category: "positioning",
+      params: { window: 7 },
+      bounds: { window: [1, 14] },
+    },
+  },
+  default_horizons: [1, 3, 5, 10],
+  assets: ["BTC", "ETH"],
+  regimes: ["all", "uptrend", "mixed", "downtrend"],
+  data_availability: {
+    daily: { status: "ok", start: "2018-01-01", end: "2025-01-01" },
+    funding: { status: "ok" },
+    external_factors: { status: "missing" },
+  },
+};
+
+const MOCK_FACTOR_RESULT: FactorBoardResult = {
+  rows: [
+    {
+      factor: "funding_level",
+      asset: "BTC",
+      h: 5,
+      data_status: "ok",
+      is_ic: 0.04,
+      is_t_eff: 2.1,
+      oos_ic: 0.05,
+      oos_t_eff: 2.3,
+      oos_n: 900,
+      oos_q5_q1_bps: 42.5,
+      full_ic: 0.045,
+      verdict: "PASS",
+    },
+    {
+      factor: "funding_level",
+      asset: "ETH",
+      h: 1,
+      data_status: "ok",
+      is_ic: 0.01,
+      is_t_eff: 0.4,
+      oos_ic: -0.02,
+      oos_t_eff: -0.8,
+      oos_n: 1000,
+      oos_q5_q1_bps: -10.2,
+      full_ic: 0.0,
+      verdict: "FAIL",
+    },
+  ],
+  compact_report: "factor | asset | h |\nfunding_level | BTC | 5 |",
+  data_range: { start: "2018-01-01", end: "2025-01-01" },
+  data_availability: MOCK_FACTOR_PRESETS.data_availability,
 };
 
 const MOCK_SWEEP: BacktestSweepResult = {
@@ -249,5 +308,57 @@ describe("Backtest", () => {
       screen.getByRole("button", { name: "Copy Full Sweep for LLM" }),
     );
     expect(writeText).toHaveBeenCalledWith(MOCK_SWEEP.combined_markdown);
+  });
+
+  it("runs a factor scan from the Factor Board tab", async () => {
+    vi.spyOn(api, "getFactorPresets").mockResolvedValue(MOCK_FACTOR_PRESETS);
+    const scanMock = vi
+      .spyOn(api, "runFactorScan")
+      .mockResolvedValue(MOCK_FACTOR_RESULT);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    renderBacktest();
+
+    await userEvent.click(screen.getByRole("button", { name: "Factor Board" }));
+
+    // Data badges from presets.
+    expect(await screen.findByText("daily: ok")).toBeInTheDocument();
+    expect(screen.getByText("funding: ok")).toBeInTheDocument();
+    expect(screen.getByText("external_factors: missing")).toBeInTheDocument();
+
+    // Change regime filter and one factor param override.
+    fireEvent.change(screen.getByLabelText(/Regime/), {
+      target: { value: "downtrend" },
+    });
+    fireEvent.change(screen.getByLabelText("funding_level.window"), {
+      target: { value: "10" },
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Run Factor Scan" }),
+    );
+
+    expect(scanMock).toHaveBeenCalledWith(
+      {
+        assets: ["BTC", "ETH"],
+        horizons: [1, 3, 5, 10],
+        regime_filter: "downtrend",
+        param_overrides: { funding_level: { window: 10 } },
+      },
+      expect.anything(),
+    );
+
+    // Ranked rows + verdict pills.
+    expect(await screen.findByText("PASS")).toBeInTheDocument();
+    expect(screen.getByText("FAIL")).toBeInTheDocument();
+    expect(screen.getAllByText("funding_level").length).toBeGreaterThan(1);
+    expect(screen.getByText("OOS Q5-Q1 (bps)")).toBeInTheDocument();
+
+    // Copy for LLM + raw report fallback.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Copy Factor Board for LLM" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(MOCK_FACTOR_RESULT.compact_report);
+    expect(screen.getByText("Raw Factor Report")).toBeInTheDocument();
   });
 });

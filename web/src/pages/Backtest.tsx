@@ -12,7 +12,12 @@ import {
   YAxis,
 } from "recharts";
 import { ApiError, api } from "../api/client";
-import type { BacktestParams, BacktestSweepResult } from "../api/client";
+import type {
+  BacktestParams,
+  BacktestSweepResult,
+  FactorBoardResult,
+  FactorScoreRow,
+} from "../api/client";
 import { pct } from "../lib/time";
 
 function usdCents(value: number): string {
@@ -246,6 +251,215 @@ function CompactScorecard({ summary }: { summary: Record<string, unknown> }) {
   );
 }
 
+const VERDICT_CLASS: Record<string, string> = {
+  PASS: "badge--green",
+  WATCH: "badge--amber",
+};
+
+const VERDICT_RANK: Record<string, number> = {
+  PASS: 0,
+  WATCH: 1,
+  FAIL: 2,
+};
+
+function fmtNum(v: number | string | null | undefined, digits = 3): string {
+  return typeof v === "number" && Number.isFinite(v) ? v.toFixed(digits) : "—";
+}
+
+function FactorBoard() {
+  const presets = useQuery({
+    queryKey: ["factor-presets"],
+    queryFn: api.getFactorPresets,
+    retry: false,
+  });
+  const scan = useMutation({ mutationFn: api.runFactorScan });
+  const [assets, setAssets] = useState<string[]>(["BTC", "ETH"]);
+  const [horizons, setHorizons] = useState<number[]>([1, 3, 5, 10]);
+  const [regime, setRegime] = useState("all");
+  const [overrides, setOverrides] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [copied, copy] = useCopy();
+
+  const availability = presets.data?.data_availability;
+  const factors = presets.data?.factors ?? {};
+  const res: FactorBoardResult | undefined = scan.data;
+
+  const toggle = <T,>(list: T[], v: T, set: (l: T[]) => void) =>
+    set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+
+  const runScan = () => {
+    const po: Record<string, Record<string, number>> = {};
+    for (const [f, ps] of Object.entries(overrides)) {
+      for (const [k, v] of Object.entries(ps)) {
+        if (v === "") continue;
+        const n = Number(v);
+        if (!Number.isNaN(n)) (po[f] ??= {})[k] = n;
+      }
+    }
+    scan.mutate({
+      assets,
+      horizons,
+      regime_filter: regime,
+      param_overrides: po,
+    });
+  };
+
+  const ranked = [...(res?.rows ?? [])].sort(
+    (a, b) =>
+      (VERDICT_RANK[a.verdict] ?? 9) - (VERDICT_RANK[b.verdict] ?? 9) ||
+      Math.abs(Number(b.oos_t_eff) || 0) - Math.abs(Number(a.oos_t_eff) || 0),
+  );
+
+  return (
+    <div className="card">
+      <div className="card__title">Factor board</div>
+      {availability ? (
+        <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+          {(["daily", "funding", "external_factors"] as const).map((name) => {
+            const a = availability[name];
+            const ok = a?.status === "ok";
+            return (
+              <span
+                key={name}
+                className={`badge ${ok ? "badge--green" : "badge--amber"}`}
+                title={a ? `${a.start ?? ""}..${a.end ?? ""}` : "missing"}
+              >
+                {name}: {a?.status ?? "missing"}
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+        <fieldset>
+          <legend>Assets</legend>
+          {(presets.data?.assets ?? ["BTC", "ETH"]).map((a) => (
+            <label key={a} style={{ marginRight: 8 }}>
+              <input
+                type="checkbox"
+                checked={assets.includes(a)}
+                onChange={() => toggle(assets, a, setAssets)}
+              />{" "}
+              {a}
+            </label>
+          ))}
+        </fieldset>
+        <fieldset>
+          <legend>Horizons</legend>
+          {(presets.data?.default_horizons ?? [1, 3, 5, 10]).map((h) => (
+            <label key={h} style={{ marginRight: 8 }}>
+              <input
+                type="checkbox"
+                checked={horizons.includes(h)}
+                onChange={() => toggle(horizons, h, setHorizons)}
+              />{" "}
+              {h}d
+            </label>
+          ))}
+        </fieldset>
+        <label>
+          Regime{" "}
+          <select value={regime} onChange={(e) => setRegime(e.target.value)}>
+            {(presets.data?.regimes ?? ["all", "downtrend", "mixed", "uptrend"]).map(
+              (r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ),
+            )}
+          </select>
+        </label>
+      </div>
+      <details style={{ marginTop: 8 }}>
+        <summary>Factor parameters</summary>
+        <div className="stat-grid" style={{ marginTop: 8 }}>
+          {Object.entries(factors).map(([fname, spec]) => (
+            <fieldset key={fname}>
+              <legend>{fname}</legend>
+              {Object.entries(spec.params).map(([k, v]) => (
+                <label key={k} style={{ fontSize: 12, display: "block" }}>
+                  {k}
+                  <input
+                    aria-label={`${fname}.${k}`}
+                    title={
+                      spec.bounds[k]
+                        ? `[${spec.bounds[k][0]}, ${spec.bounds[k][1]}]`
+                        : undefined
+                    }
+                    value={overrides[fname]?.[k] ?? String(v)}
+                    onChange={(e) =>
+                      setOverrides({
+                        ...overrides,
+                        [fname]: {
+                          ...overrides[fname],
+                          [k]: e.target.value,
+                        },
+                      })
+                    }
+                  />
+                </label>
+              ))}
+            </fieldset>
+          ))}
+        </div>
+      </details>
+      <button style={{ marginTop: 8 }} onClick={runScan} disabled={scan.isPending}>
+        {scan.isPending ? "Scanning…" : "Run Factor Scan"}
+      </button>
+      {scan.isError ? <p className="error">{errorMessage(scan.error)}</p> : null}
+      {res ? (
+        <>
+          <div className="table-scroll" style={{ marginTop: 8 }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Factor</th>
+                  <th>Asset</th>
+                  <th>Horizon</th>
+                  <th>IS IC</th>
+                  <th>OOS IC</th>
+                  <th>OOS t_eff</th>
+                  <th>OOS Q5-Q1 (bps)</th>
+                  <th>Verdict</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ranked.map((r: FactorScoreRow, i) => (
+                  <tr key={i}>
+                    <td>{r.factor}</td>
+                    <td>{r.asset}</td>
+                    <td>{r.h}d</td>
+                    <td>{fmtNum(r.is_ic)}</td>
+                    <td>{fmtNum(r.oos_ic)}</td>
+                    <td>{fmtNum(r.oos_t_eff, 2)}</td>
+                    <td>{fmtNum(r.oos_q5_q1_bps, 1)}</td>
+                    <td>
+                      <span className={`badge ${VERDICT_CLASS[r.verdict] ?? ""}`}>
+                        {r.verdict}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            style={{ marginTop: 8 }}
+            onClick={() => copy("factorboard", res.compact_report)}
+          >
+            {copied === "factorboard" ? "Copied!" : "Copy Factor Board for LLM"}
+          </button>
+          <details style={{ marginTop: 8 }}>
+            <summary>Raw Factor Report</summary>
+            <pre>{res.compact_report}</pre>
+          </details>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function StatCard({ title, value, sub }: { title: string; value: string; sub?: string }) {
   return (
     <div className="card stat-card">
@@ -257,6 +471,7 @@ function StatCard({ title, value, sub }: { title: string; value: string; sub?: s
 }
 
 export function Backtest() {
+  const [mode, setMode] = useState<"strategy" | "factors">("strategy");
   const [params, setParams] = useState(DEFAULT_PARAMS_JSON);
   const [parseError, setParseError] = useState<string | null>(null);
   const [sleeve, setSleeve] = useState("trend_momentum");
@@ -316,6 +531,23 @@ export function Backtest() {
 
   return (
     <div className="page">
+      <div className="tabs">
+        <button
+          className={`tab ${mode === "strategy" ? "tab--active" : ""}`}
+          onClick={() => setMode("strategy")}
+        >
+          Strategy Backtest
+        </button>
+        <button
+          className={`tab ${mode === "factors" ? "tab--active" : ""}`}
+          onClick={() => setMode("factors")}
+        >
+          Factor Board
+        </button>
+      </div>
+      {mode === "factors" ? (
+        <FactorBoard />
+      ) : (
       <div className="backtest-layout">
         <div className="card backtest-layout__params">
           <div className="card__title">Parameters</div>
@@ -561,6 +793,7 @@ export function Backtest() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

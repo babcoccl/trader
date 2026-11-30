@@ -153,7 +153,42 @@ def test_each_candidate_preset_runs(sleeve: str) -> None:
         "G3_DD_LIMIT",
         "G4_ADV1_SURVIVAL",
         "G5_CADENCE",
+        "G6_PLACEBO",
     }
+
+
+def test_placebo_pvalue_predictive_vs_noise() -> None:
+    """Predictive timing beats >95% of re-timed runs; noise does not."""
+    idx = pd.date_range("2024-01-01", periods=500, freq="D")
+    rng = np.random.default_rng(0)
+    w = pd.DataFrame({"AAA-USD": rng.choice([-0.5, 0.0, 0.5], size=500)}, index=idx)
+    # Returns driven by yesterday's weight: the strategy's timing is real.
+    r_pred = pd.DataFrame(
+        {
+            "AAA-USD": 0.01 * w["AAA-USD"].shift(1).fillna(0.0)
+            + rng.normal(0, 0.003, 500)
+        },
+        index=idx,
+    )
+    p_pred = service.placebo_pvalue(r_pred, w)
+    assert p_pred < 0.05
+    # Same weights against independent noise: re-timing is equivalent.
+    r_noise = pd.DataFrame({"AAA-USD": rng.normal(0, 0.01, 500)}, index=idx)
+    p_noise = service.placebo_pvalue(r_noise, w)
+    assert p_noise > 0.20
+
+
+def test_g6_placebo_in_candidate_gates() -> None:
+    result = service.execute_backtest(
+        _params(strategy_sleeve="regime_composite", params={})
+    )
+    assert result.compact_summary["data_status"] == "ok"
+    assert result.compact_summary["gates"]["G6_PLACEBO"] in (
+        "PASS",
+        "FAIL",
+    )
+    p = result.compact_summary["placebo_p"]
+    assert p is None or 0.0 <= p <= 1.0
 
 
 def test_candidate_missing_data_graceful(monkeypatch, tmp_path) -> None:

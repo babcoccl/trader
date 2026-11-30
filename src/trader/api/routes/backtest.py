@@ -16,7 +16,12 @@ from trader.api.schemas import (
     BacktestResult,
     BacktestSweepParams,
     BacktestSweepResult,
+    FactorBoardParams,
+    FactorBoardResult,
+    FactorPresetsOut,
+    FactorScoreRow,
 )
+from trader.backtest import factors as factor_board
 from trader.backtest.costs import FEE_TIERS, FUT_TIERS, SPOT_TIERS
 from trader.backtest.service import (
     data_availability,
@@ -119,3 +124,52 @@ def run_backtest_sweep(params: BacktestSweepParams) -> BacktestSweepResult:
         return _run_sweep(params)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+factor_router = APIRouter(
+    prefix="/api/backtest/factors", tags=["backtest"], dependencies=[AuthRequired]
+)
+
+
+@factor_router.get("/presets", response_model=FactorPresetsOut)
+def factor_presets() -> FactorPresetsOut:
+    """Factor metadata, defaults, bounds and dataset availability."""
+    return FactorPresetsOut(
+        factors={
+            name: {
+                "category": spec["category"],
+                "params": spec["params"],
+                "bounds": spec["bounds"],
+            }
+            for name, spec in factor_board.FACTOR_SPECS.items()
+        },
+        default_horizons=list(factor_board.HORIZONS),
+        assets=["BTC", "ETH"],
+        regimes=["all", "uptrend", "mixed", "downtrend"],
+        data_availability=data_availability(),
+    )
+
+
+@factor_router.post("", response_model=FactorBoardResult)
+def run_factor_board(params: FactorBoardParams) -> FactorBoardResult:
+    """Sync def: scores the factor board in the threadpool."""
+    rows = factor_board.run_board(
+        assets=tuple(params.assets),
+        horizons=tuple(params.horizons),
+        regime_filter=params.regime_filter,
+        param_overrides=params.param_overrides or None,
+        start=params.start_date,
+        end=params.end_date,
+    )
+    if params.factors:
+        rows = [r for r in rows if r["factor"] in params.factors]
+    _, closes = factor_board.load_prices()
+    return FactorBoardResult(
+        rows=[FactorScoreRow(**r) for r in rows],
+        compact_report=factor_board.render_compact(rows, params.regime_filter),
+        data_range={
+            "start": str(closes.index[0].date()),
+            "end": str(closes.index[-1].date()),
+        },
+        data_availability=data_availability(),
+    )

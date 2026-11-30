@@ -321,6 +321,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("daily", FIXTURE),
         ("funding", FUNDING_CSV),
         ("intraday", INTRADAY_CSV),
+        ("external_factors", FACTORS_CSV),
     ):
         if not path.exists():
             out[name] = {"status": "missing"}
@@ -595,6 +596,7 @@ def _missing_data_result(params: BacktestParams, message: str) -> BacktestResult
             "G3_DD_LIMIT": "FAIL",
             "G4_ADV1_SURVIVAL": "FAIL",
             "G5_CADENCE": "INFO",
+            "G6_PLACEBO": "INFO",
         },
     }
     return BacktestResult(
@@ -679,6 +681,35 @@ def _split_stats(
         }
     )
     return stats
+
+
+def placebo_pvalue(
+    returns: pd.DataFrame,
+    weights: pd.DataFrame,
+    n_runs: int = 200,
+    seed: int = 42,
+) -> float:
+    """Random-entry permutation p-value for a daily weight-driven strategy.
+
+    Circularly shifts the strategy's applied weight series across the
+    window, preserving the exact exposure fraction and block/hold
+    structure, and re-times it against the same asset returns. The
+    p-value is the share of randomly re-timed runs whose mean daily
+    return matches or beats the real one.
+    """
+    if len(returns) < 2 or weights.empty:
+        return 1.0
+    r = returns.fillna(0.0).to_numpy(dtype=float)
+    w = weights.shift(1).reindex(returns.index).fillna(0.0).to_numpy(dtype=float)
+    real = float((w * r).sum(axis=1).mean())
+    n = len(r)
+    rng = np.random.default_rng(seed)
+    beats = 0
+    for _ in range(n_runs):
+        k = int(rng.integers(1, n))
+        if float((np.roll(w, k, axis=0) * r).sum(axis=1).mean()) >= real:
+            beats += 1
+    return (1 + beats) / (n_runs + 1)
 
 
 def _compact(
@@ -775,6 +806,19 @@ def _compact(
         "PASS" if splits["oos_2022_plus"]["cagr"] > 0 else "FAIL"
     )
 
+    placebo_p: float | None = None
+    if closes is not None and not result.weights.empty:
+        oos_idx = closes.index[closes.index >= pd.Timestamp("2022-01-01")]
+        if len(oos_idx) > 30:
+            oos_rets = closes[result.weights.columns].pct_change().loc["2022-01-01":]
+            oos_w = result.weights.reindex(closes.index).loc["2022-01-01":]
+            placebo_p = placebo_pvalue(oos_rets, oos_w)
+            gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+        else:
+            gates["G6_PLACEBO"] = "INFO"
+    else:
+        gates["G6_PLACEBO"] = "INFO"
+
     compact = {
         "strategy": params.strategy_sleeve,
         "fee_tier": tier,
@@ -789,6 +833,7 @@ def _compact(
         "oos_regimes": oos_regimes,
         "oos_yearly": yearly,
         "asset_contrib": asset_contrib,
+        "placebo_p": placebo_p,
         "gates": gates,
     }
 

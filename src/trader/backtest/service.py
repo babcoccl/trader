@@ -332,7 +332,8 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         last = ""
         with path.open("rb") as f:
             f.seek(0, 2)
-            tail = f.read(4096).decode(errors="replace").strip().splitlines()
+            f.seek(max(0, f.tell() - 4096))
+            tail = f.read().decode(errors="replace").strip().splitlines()
             last = tail[-1].split(",", 1)[0] if tail else ""
         out[name] = {"status": "ok", "start": first, "end": last}
     return out
@@ -695,12 +696,13 @@ def placebo_pvalue(
     window, preserving the exact exposure fraction and block/hold
     structure, and re-times it against the same asset returns. The
     p-value is the share of randomly re-timed runs whose mean daily
-    return matches or beats the real one.
+    return matches or beats the real one. ``weights`` is the applied
+    (already shifted) series, as ``engine.BacktestResult.weights`` holds.
     """
     if len(returns) < 2 or weights.empty:
         return 1.0
     r = returns.fillna(0.0).to_numpy(dtype=float)
-    w = weights.shift(1).reindex(returns.index).fillna(0.0).to_numpy(dtype=float)
+    w = weights.reindex(returns.index).fillna(0.0).to_numpy(dtype=float)
     real = float((w * r).sum(axis=1).mean())
     n = len(r)
     rng = np.random.default_rng(seed)
@@ -807,15 +809,14 @@ def _compact(
     )
 
     placebo_p: float | None = None
-    if closes is not None and not result.weights.empty:
-        oos_idx = closes.index[closes.index >= pd.Timestamp("2022-01-01")]
-        if len(oos_idx) > 30:
-            oos_rets = closes[result.weights.columns].pct_change().loc["2022-01-01":]
-            oos_w = result.weights.reindex(closes.index).loc["2022-01-01":]
-            placebo_p = placebo_pvalue(oos_rets, oos_w)
-            gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
-        else:
-            gates["G6_PLACEBO"] = "INFO"
+    oos_idx = equity.index[equity.index >= pd.Timestamp("2022-01-01")]
+    if closes is not None and not result.weights.empty and len(oos_idx) > 30:
+        # Only the backtest's own OOS days enter the permutation: days the
+        # run never covered would re-time weights it never held.
+        oos_rets = closes[result.weights.columns].pct_change().reindex(oos_idx)
+        oos_w = result.weights.reindex(oos_idx)
+        placebo_p = placebo_pvalue(oos_rets, oos_w)
+        gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
     else:
         gates["G6_PLACEBO"] = "INFO"
 

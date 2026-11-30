@@ -153,7 +153,85 @@ def test_each_candidate_preset_runs(sleeve: str) -> None:
         "G3_DD_LIMIT",
         "G4_ADV1_SURVIVAL",
         "G5_CADENCE",
+        "G6_PLACEBO",
     }
+
+
+def test_placebo_pvalue_predictive_vs_noise() -> None:
+    """Predictive timing beats >95% of re-timed runs; noise does not."""
+    idx = pd.date_range("2024-01-01", periods=500, freq="D")
+    rng = np.random.default_rng(0)
+    w = pd.DataFrame({"AAA-USD": rng.choice([-0.5, 0.0, 0.5], size=500)}, index=idx)
+    # Returns driven by the same day's applied weight: timing is real.
+    r_pred = pd.DataFrame(
+        {"AAA-USD": 0.01 * w["AAA-USD"] + rng.normal(0, 0.003, 500)},
+        index=idx,
+    )
+    p_pred = service.placebo_pvalue(r_pred, w)
+    assert p_pred < 0.05
+    # Same weights against independent noise: re-timing is equivalent.
+    r_noise = pd.DataFrame({"AAA-USD": rng.normal(0, 0.01, 500)}, index=idx)
+    p_noise = service.placebo_pvalue(r_noise, w)
+    assert p_noise > 0.20
+
+
+def test_placebo_pvalue_exact_on_short_window() -> None:
+    """n-1 <= n_runs: every circular shift is enumerated exactly."""
+    idx = pd.date_range("2024-01-01", periods=3, freq="D")
+    w = pd.DataFrame({"AAA-USD": [1.0, 0.0, 0.0]}, index=idx)
+    r = pd.DataFrame({"AAA-USD": [0.1, -0.1, 0.0]}, index=idx)
+    # Neither of the 2 shifts beats the real 0.1: exact p = (1+0)/3.
+    assert service.placebo_pvalue(r, w) == pytest.approx(1 / 3)
+
+
+def test_g6_placebo_in_candidate_gates() -> None:
+    result = service.execute_backtest(
+        _params(strategy_sleeve="regime_composite", params={})
+    )
+    assert result.compact_summary["data_status"] == "ok"
+    assert result.compact_summary["gates"]["G6_PLACEBO"] in (
+        "PASS",
+        "FAIL",
+    )
+    p = result.compact_summary["placebo_p"]
+    assert p is None or 0.0 <= p <= 1.0
+
+
+def test_run_board_rejects_out_of_bounds_override() -> None:
+    from trader.backtest import factors
+
+    with pytest.raises(ValueError, match="outside"):
+        factors.run_board(
+            assets=("BTC",),
+            param_overrides={"stablecoin_supply_chg": {"window": -30}},
+        )
+    with pytest.raises(ValueError, match="unknown factor"):
+        factors.run_board(
+            assets=("BTC",),
+            param_overrides={"not_a_factor": {"window": 5}},
+        )
+
+
+def test_placebo_scores_realized_held_weights(monkeypatch) -> None:
+    """Two runs differing only in rebalance_band pass different realized
+    weight series into placebo_pvalue (held positions, not targets)."""
+    seen: list[pd.DataFrame] = []
+    real = service.placebo_pvalue
+
+    def spy(returns: pd.DataFrame, weights: pd.DataFrame, **kw) -> float:
+        seen.append(weights)
+        return real(returns, weights, **kw)
+
+    monkeypatch.setattr(service, "placebo_pvalue", spy)
+    for band in (0.05, 0.30):
+        service.execute_backtest(
+            _params(
+                strategy_sleeve="regime_composite",
+                params={"rebalance_band": band},
+            )
+        )
+    assert len(seen) == 2
+    assert not seen[0].equals(seen[1])
 
 
 def test_candidate_missing_data_graceful(monkeypatch, tmp_path) -> None:

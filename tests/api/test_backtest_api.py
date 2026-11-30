@@ -235,6 +235,69 @@ def test_run_ping_pong_subsidy(client: TestClient) -> None:
     assert m.win_rate == (round(wins / len(sells), 6) if sells else 0.0)
 
 
+def test_factor_presets_endpoint(client: TestClient) -> None:
+    _login(client)
+    r = client.get("/api/backtest/factors/presets")
+    assert r.status_code == 200
+    body = r.json()
+    assert "vol_compression_pct" in body["factors"]
+    assert "bounds" in body["factors"]["vol_compression_pct"]
+    assert body["default_horizons"] == [1, 3, 5, 10]
+    assert body["assets"] == ["BTC", "ETH"]
+    assert body["regimes"] == ["all", "uptrend", "mixed", "downtrend"]
+    for name in ("daily", "funding", "external_factors"):
+        assert name in body["data_availability"]
+
+
+def test_factor_board_endpoint(client: TestClient) -> None:
+    _login(client)
+    r = client.post(
+        "/api/backtest/factors",
+        json={
+            "assets": ["BTC"],
+            "horizons": [1, 5],
+            "regime_filter": "downtrend",
+            "factors": ["vol_compression_pct"],
+            "param_overrides": {"vol_compression_pct": {"window": 30}},
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["compact_report"]
+    assert body["data_range"]["start"] and body["data_range"]["end"]
+    assert "external_factors" in body["data_availability"]
+    assert len(body["rows"]) == 2
+    for row in body["rows"]:
+        assert row["factor"] == "vol_compression_pct"
+        assert row["asset"] == "BTC"
+        assert row["h"] in (1, 5)
+        assert row["verdict"] in ("PASS", "WATCH", "FAIL", "insufficient")
+
+
+def test_factor_board_param_overrides_422(client: TestClient) -> None:
+    _login(client)
+    r = client.post(
+        "/api/backtest/factors",
+        json={
+            "assets": ["BTC"],
+            "param_overrides": {"stablecoin_supply_chg": {"window": -30}},
+        },
+    )
+    assert r.status_code == 422
+
+
+def test_factor_presets_daily_matches_board_range(client: TestClient) -> None:
+    _login(client)
+    presets = client.get("/api/backtest/factors/presets").json()
+    board = client.post("/api/backtest/factors", json={"assets": ["BTC"]}).json()
+    assert presets["data_availability"]["daily"]["end"] == board["data_range"]["end"]
+
+
+def test_factor_board_requires_login(client: TestClient) -> None:
+    assert client.get("/api/backtest/factors/presets").status_code == 401
+    assert client.post("/api/backtest/factors", json={}).status_code == 401
+
+
 def test_run_unknown_strategy_sleeve_400(client: TestClient) -> None:
     _login(client)
     r = client.post(

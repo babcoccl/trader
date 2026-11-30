@@ -216,6 +216,30 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
 }
 
 
+def validate_param_overrides(
+    overrides: dict[str, dict[str, Any]] | None,
+) -> None:
+    """Every override must name a known factor param within its bounds.
+
+    Bounds keep lookahead impossible: every window/lookback minimum is
+    >= 1, so negative or zero values are rejected before compute.
+    """
+    for name, params in (overrides or {}).items():
+        spec = FACTOR_SPECS.get(name)
+        if spec is None:
+            raise ValueError(f"unknown factor {name!r}")
+        for key, value in params.items():
+            bounds = spec["bounds"].get(key)
+            if bounds is None:
+                raise ValueError(f"unknown param {key!r} for factor {name!r}")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"param {name}.{key} must be numeric, got {value!r}")
+            if not bounds[0] <= value <= bounds[1]:
+                raise ValueError(
+                    f"param {name}.{key}={value} outside [{bounds[0]}, {bounds[1]}]"
+                )
+
+
 def load_prices() -> tuple[pd.DataFrame, pd.DataFrame]:
     """Opens and closes for BTC/ETH from the bundled daily CSV."""
     path = service.DATA_DIR / "btc_eth_daily.csv"
@@ -366,6 +390,7 @@ def run_board(
     still warm up on the full bundled history so early scores use real
     history, not NaN.
     """
+    validate_param_overrides(param_overrides)
     opens, closes = load_prices()
     # Pass the path explicitly: the loaders' defaults bound the bundled
     # paths at definition time, so CSV overrides need this.

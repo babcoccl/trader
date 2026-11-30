@@ -76,6 +76,7 @@ for r in (
     funding.router,
     reports.router,
     backtest.router,
+    backtest.factor_router,
     rules.router,
     shadow.router,
     subsidy.router,

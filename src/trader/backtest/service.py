@@ -321,6 +321,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("daily", FIXTURE),
         ("funding", FUNDING_CSV),
         ("intraday", INTRADAY_CSV),
+        ("external_factors", FACTORS_CSV),
     ):
         if not path.exists():
             out[name] = {"status": "missing"}
@@ -331,7 +332,8 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         last = ""
         with path.open("rb") as f:
             f.seek(0, 2)
-            tail = f.read(4096).decode(errors="replace").strip().splitlines()
+            f.seek(max(0, f.tell() - 4096))
+            tail = f.read().decode(errors="replace").strip().splitlines()
             last = tail[-1].split(",", 1)[0] if tail else ""
         out[name] = {"status": "ok", "start": first, "end": last}
     return out
@@ -577,6 +579,7 @@ def _execute_candidate(
         bench,
         prices,
         primary,
+        opens=opens if preset["kind"] != "intraday" else None,
         closes=closes if preset["kind"] != "intraday" else None,
         combined=combined,
         tier=tier,
@@ -595,6 +598,7 @@ def _missing_data_result(params: BacktestParams, message: str) -> BacktestResult
             "G3_DD_LIMIT": "FAIL",
             "G4_ADV1_SURVIVAL": "FAIL",
             "G5_CADENCE": "INFO",
+            "G6_PLACEBO": "INFO",
         },
     }
     return BacktestResult(
@@ -681,9 +685,50 @@ def _split_stats(
     return stats
 
 
+def placebo_pvalue(
+    returns: pd.DataFrame,
+    weights: pd.DataFrame,
+    n_runs: int = 200,
+    seed: int = 42,
+) -> float:
+    """Random-entry permutation p-value for a daily weight-driven strategy.
+
+    Circularly shifts the strategy's applied weight series across the
+    window, preserving the exact exposure fraction and block/hold
+    structure, and re-times it against the same asset returns. The
+    p-value is the share of randomly re-timed runs whose mean daily
+    return matches or beats the real one. ``weights`` is the applied
+    (post-band held) series the engine actually held each day.
+
+    Exact enumeration over all ``T`` circular shifts uses denominator
+    ``T`` when ``T <= n_runs + 1``; longer windows Monte-Carlo sample
+    ``n_runs`` shifts with replacement and use ``(1 + count) /
+    (n_runs + 1)``.
+    """
+    if len(returns) < 2 or weights.empty:
+        return 1.0
+    r = returns.fillna(0.0).to_numpy(dtype=float)
+    w = weights.reindex(returns.index).fillna(0.0).to_numpy(dtype=float)
+    real = float((w * r).sum(axis=1).mean())
+    n = len(r)
+    # Exact enumeration when every possible shift fits the budget; random
+    # shifts with replacement otherwise.
+    if n - 1 <= n_runs:
+        offsets = np.arange(1, n)
+    else:
+        rng = np.random.default_rng(seed)
+        offsets = rng.integers(1, n, size=n_runs)
+    beats = 0
+    for k in offsets:
+        if float((np.roll(w, int(k), axis=0) * r).sum(axis=1).mean()) >= real:
+            beats += 1
+    return (1 + beats) / (len(offsets) + 1)
+
+
 def _compact(
     params: BacktestParams,
     result: engine.BacktestResult,
+    opens: pd.DataFrame | None,
     closes: pd.DataFrame | None,
     combined: tuple[pd.Series, engine.BacktestResult] | None,
     tier: str,
@@ -775,6 +820,29 @@ def _compact(
         "PASS" if splits["oos_2022_plus"]["cagr"] > 0 else "FAIL"
     )
 
+    placebo_p: float | None = None
+    oos_idx = equity.index[equity.index >= pd.Timestamp("2022-01-01")]
+    # Held post-band positions, not pre-band targets: changing only the
+    # rebalance band changes the realized series the gate scores.
+    held = result.held_weights if result.held_weights is not None else result.weights
+    if (
+        closes is not None
+        and opens is not None
+        and not held.empty
+        and len(oos_idx) > 30
+    ):
+        # Only the backtest's own OOS days enter the permutation: days the
+        # run never covered would re-time weights it never held. Positions
+        # are established at the open, so held weights earn the open->close
+        # move, not the close->close one (which would credit newly traded
+        # positions with the preceding overnight return).
+        oos_rets = (closes[held.columns] / opens[held.columns] - 1.0).reindex(oos_idx)
+        oos_w = held.reindex(oos_idx)
+        placebo_p = placebo_pvalue(oos_rets, oos_w)
+        gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+    else:
+        gates["G6_PLACEBO"] = "INFO"
+
     compact = {
         "strategy": params.strategy_sleeve,
         "fee_tier": tier,
@@ -789,6 +857,7 @@ def _compact(
         "oos_regimes": oos_regimes,
         "oos_yearly": yearly,
         "asset_contrib": asset_contrib,
+        "placebo_p": placebo_p,
         "gates": gates,
     }
 
@@ -883,12 +952,13 @@ def _wrap_result(
     prices: pd.Series,
     primary: str,
     *,
+    opens: pd.DataFrame | None,
     closes: pd.DataFrame | None,
     combined: tuple[pd.Series, engine.BacktestResult] | None,
     tier: str,
     data_status: str,
 ) -> BacktestResult:
-    compact = _compact(params, result, closes, combined, tier, data_status)
+    compact = _compact(params, result, opens, closes, combined, tier, data_status)
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)
     years = _elapsed_years(equity.index)

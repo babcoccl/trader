@@ -424,6 +424,70 @@ class BacktestPresetsOut(BaseModel):
     data_availability: dict[str, Any]
 
 
+FactorRegime = Literal["all", "uptrend", "mixed", "downtrend"]
+
+
+class FactorBoardParams(BaseModel):
+    """Factor board request: None/empty ``factors`` scores every spec."""
+
+    # Bounded: the board scores assets x factors x horizons per request.
+    assets: list[str] = Field(default=["BTC", "ETH"], max_length=10)
+    horizons: list[int] = Field(default=[1, 3, 5, 10], max_length=10)
+    regime_filter: FactorRegime = "all"
+    factors: list[str] | None = Field(default=None, max_length=50)
+    param_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    start_date: str | None = None
+    end_date: str | None = None
+
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def _iso_date(cls, v: str | None) -> str | None:
+        if v is not None:
+            date.fromisoformat(v)
+        return v
+
+    @field_validator("param_overrides")
+    @classmethod
+    def _valid_overrides(
+        cls, v: dict[str, dict[str, Any]]
+    ) -> dict[str, dict[str, Any]]:
+        # Deferred import: factors -> service -> schemas would be a cycle.
+        from trader.backtest.factors import validate_param_overrides
+
+        validate_param_overrides(v)
+        return v
+
+
+class FactorScoreRow(BaseModel):
+    factor: str
+    asset: str
+    h: int
+    data_status: str
+    is_ic: float | str | None
+    is_t_eff: float | str | None
+    oos_ic: float | None
+    oos_t_eff: float | None
+    oos_n: int
+    oos_q5_q1_bps: float | None
+    full_ic: float | None
+    verdict: str
+
+
+class FactorBoardResult(BaseModel):
+    rows: list[FactorScoreRow]
+    compact_report: str
+    data_range: dict[str, Any]
+    data_availability: dict[str, Any]
+
+
+class FactorPresetsOut(BaseModel):
+    factors: dict[str, Any]
+    default_horizons: list[int]
+    assets: list[str]
+    regimes: list[str]
+    data_availability: dict[str, Any]
+
+
 class OkOut(BaseModel):
     status: str = "ok"
     detail: dict[str, Any] = Field(default_factory=dict)

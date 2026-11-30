@@ -254,3 +254,15 @@ def test_missing_factors_csv_marks_external_missing(
         assert by_factor[name]["data_status"] == "missing"
         assert by_factor[name]["verdict"] == "insufficient"
     assert by_factor["etf_flow_streak_5d"]["is_ic"] == "n/a"
+
+
+def test_data_status_bounded_by_end_cutoff() -> None:
+    """ETF flows start 2024-01-11: a 2023 cutoff must not report them ok."""
+    if not service.FACTORS_CSV.exists():
+        pytest.skip("factors_daily.csv not fetched")
+    rows = factors.run_board(assets=("BTC",), horizons=(1,), end="2023-12-31")
+    etf = next(r for r in rows if r["factor"] == "etf_flow_streak_5d")
+    assert etf["data_status"] == "insufficient"
+    rows_full = factors.run_board(assets=("BTC",), horizons=(1,))
+    etf_full = next(r for r in rows_full if r["factor"] == "etf_flow_streak_5d")
+    assert etf_full["data_status"] == "ok"

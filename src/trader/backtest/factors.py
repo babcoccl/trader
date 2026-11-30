@@ -384,14 +384,22 @@ def run_board(
         open_col = opens[col] if col in opens.columns else None
         for fname, fvals in factors.items():
             spec = FACTOR_SPECS[fname]
-            if spec["category"] != "external":
-                status = "ok"
-            elif (
-                external is None
-                or spec["ext_col"].format(a=asset.lower()) not in external.columns
-            ):
+            cat = spec["category"]
+            if cat == "external":
+                src = external
+                key = spec["ext_col"].format(a=asset.lower())
+            elif cat == "positioning":
+                src, key = funding, col
+            else:
+                src, key = closes, col
+            if src is None or key not in src.columns:
                 status = "missing"
-            elif int(fvals.where(period).notna().sum()) < MIN_OBS:
+            # Availability counts only the scored window: a source whose
+            # data all sits past `end` reports insufficient, not ok.
+            elif (
+                int(fvals.loc[pd.Timestamp(start or IS_START) : end].notna().sum())
+                < MIN_OBS
+            ):
                 status = "insufficient"
             else:
                 status = "ok"

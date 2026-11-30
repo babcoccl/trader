@@ -89,10 +89,24 @@ const BASE_SLEEVES = [
 function useCopy(): [string | null, (key: string, text: string) => void] {
   const [copied, setCopied] = useState<string | null>(null);
   const copy = (key: string, text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    const done = () => {
       setCopied(key);
       setTimeout(() => setCopied(null), 2000);
-    });
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(done);
+      return;
+    }
+    // HTTP (non-secure-context) fallback: no async clipboard API.
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    done();
   };
   return [copied, copy];
 }
@@ -280,6 +294,7 @@ function FactorBoard() {
     Record<string, Record<string, string>>
   >({});
   const [copied, copy] = useCopy();
+  const [scanError, setScanError] = useState<string | null>(null);
 
   const availability = presets.data?.data_availability;
   const factors = presets.data?.factors ?? {};
@@ -294,9 +309,14 @@ function FactorBoard() {
       for (const [k, v] of Object.entries(ps)) {
         if (v === "") continue;
         const n = Number(v);
-        if (!Number.isNaN(n)) (po[f] ??= {})[k] = n;
+        if (!Number.isInteger(n)) {
+          setScanError(`${f}.${k} must be an integer`);
+          return;
+        }
+        (po[f] ??= {})[k] = n;
       }
     }
+    setScanError(null);
     scan.mutate({
       assets,
       horizons,
@@ -407,6 +427,7 @@ function FactorBoard() {
       <button style={{ marginTop: 8 }} onClick={runScan} disabled={scan.isPending}>
         {scan.isPending ? "Scanning…" : "Run Factor Scan"}
       </button>
+      {scanError ? <p className="error">{scanError}</p> : null}
       {scan.isError ? <p className="error">{errorMessage(scan.error)}</p> : null}
       {res ? (
         <>
@@ -545,10 +566,14 @@ export function Backtest() {
           Factor Board
         </button>
       </div>
-      {mode === "factors" ? (
+      {/* Both views stay mounted so tab switches keep scan/filter state. */}
+      <div style={mode === "factors" ? undefined : { display: "none" }}>
         <FactorBoard />
-      ) : (
-      <div className="backtest-layout">
+      </div>
+      <div
+        className="backtest-layout"
+        style={mode === "strategy" ? undefined : { display: "none" }}
+      >
         <div className="card backtest-layout__params">
           <div className="card__title">Parameters</div>
           {availability ? (
@@ -793,7 +818,6 @@ export function Backtest() {
           )}
         </div>
       </div>
-      )}
     </div>
   );
 }

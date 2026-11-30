@@ -58,10 +58,34 @@ def main() -> None:
     parser.add_argument("--capital", type=float, default=10_000.0)
     parser.add_argument("--funding-csv", help="funding_daily.csv path")
     parser.add_argument("--intraday-csv", help="intraday 1h CSV path")
+    parser.add_argument("--factor-board", action="store_true")
+    parser.add_argument("--assets", default="BTC,ETH")
+    parser.add_argument("--horizons", default="1,3,5,10")
+    parser.add_argument(
+        "--regime", choices=["all", "uptrend", "mixed", "downtrend"], default="all"
+    )
+    parser.add_argument("--factor-params", help="JSON dict of factor param overrides")
     args = parser.parse_args()
 
     if args.data and args.cost:
         _legacy(args)
+        return
+
+    if args.factor_board:
+        from trader.backtest import factors
+
+        board_rows = factors.run_board(
+            assets=tuple(args.assets.split(",")),
+            horizons=tuple(int(h) for h in args.horizons.split(",")),
+            regime_filter=args.regime,
+            param_overrides=json.loads(args.factor_params)
+            if args.factor_params
+            else None,
+        )
+        if args.format == "json":
+            print(json.dumps(board_rows, default=str, indent=2))
+        else:
+            print(factors.render_compact(board_rows, args.regime))
         return
 
     from pathlib import Path

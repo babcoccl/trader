@@ -53,15 +53,49 @@ def main() -> None:
     parser.add_argument(
         "--format", choices=["compact", "json", "full"], default="compact"
     )
-    parser.add_argument("--start", default="2018-04-01")
-    parser.add_argument("--end", default="2026-11-19")
+    parser.add_argument("--start")
+    parser.add_argument("--end")
     parser.add_argument("--capital", type=float, default=10_000.0)
     parser.add_argument("--funding-csv", help="funding_daily.csv path")
     parser.add_argument("--intraday-csv", help="intraday 1h CSV path")
+    parser.add_argument("--factor-board", action="store_true")
+    parser.add_argument("--assets", default="BTC,ETH")
+    parser.add_argument("--horizons", default="1,3,5,10")
+    parser.add_argument(
+        "--regime", choices=["all", "uptrend", "mixed", "downtrend"], default="all"
+    )
+    parser.add_argument("--factor-params", help="JSON dict of factor param overrides")
     args = parser.parse_args()
 
     if args.data and args.cost:
         _legacy(args)
+        return
+
+    if args.factor_board:
+        from pathlib import Path
+
+        from trader.backtest import factors, service
+
+        if args.funding_csv:
+            service.FUNDING_CSV = Path(args.funding_csv)
+        board_rows = factors.run_board(
+            assets=tuple(
+                a.strip().upper() for a in args.assets.split(",") if a.strip()
+            ),
+            horizons=tuple(
+                int(h.strip()) for h in args.horizons.split(",") if h.strip()
+            ),
+            regime_filter=args.regime,
+            param_overrides=json.loads(args.factor_params)
+            if args.factor_params
+            else None,
+            start=args.start,
+            end=args.end,
+        )
+        if args.format == "json":
+            print(json.dumps(board_rows, default=str, indent=2, allow_nan=False))
+        else:
+            print(factors.render_compact(board_rows, args.regime))
         return
 
     from pathlib import Path
@@ -76,14 +110,18 @@ def main() -> None:
     if args.intraday_csv:
         service.INTRADAY_CSV = Path(args.intraday_csv)
 
+    # Only fall back when the flag was omitted: an explicit empty value
+    # must reach BacktestParams' date validation, not become a default.
+    start = args.start if args.start is not None else "2018-04-01"
+    end = args.end if args.end is not None else "2026-11-19"
     sleeve = args.strategy or args.preset
 
     if args.sweep_all:
         sweep = _run_sweep(
             BacktestSweepParams(
                 base=BacktestParams(
-                    start_date=args.start,
-                    end_date=args.end,
+                    start_date=start,
+                    end_date=end,
                     starting_capital=args.capital,
                     execution_mode=args.exec_mode,
                     combine_trend=args.combine_trend,
@@ -106,8 +144,8 @@ def main() -> None:
     result = service.execute_backtest(
         BacktestParams(
             strategy_sleeve=sleeve,
-            start_date=args.start,
-            end_date=args.end,
+            start_date=start,
+            end_date=end,
             starting_capital=args.capital,
             fee_tier=args.fee_tier,
             execution_mode=args.exec_mode,

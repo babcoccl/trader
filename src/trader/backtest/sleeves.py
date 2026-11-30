@@ -154,8 +154,8 @@ def coinbase_premium_weights(
     max_weight: float = 0.25,
     max_abs_premium: float = 0.03,
     regime_filter: str = "all",
-    min_premium: float | None = None,
     assets: list[str] | None = None,
+    min_premium: float | None = None,
 ) -> pd.DataFrame:
     """Hold ``max_weight`` per asset while the Coinbase premium z-score is high.
 

@@ -524,6 +524,20 @@ def _execute_candidate(
                 params,
                 f"external_factors ({FACTORS_CSV}) has no Coinbase closes for {bases}",
             )
+        # Headers alone don't establish coverage: Coinbase history starts
+        # April 2018, after the local price data begins.
+        cols = [
+            f"cb_{b.lower()}_close"
+            for b in bases
+            if f"cb_{b.lower()}_close" in external.columns
+        ]
+        windowed = external.loc[params.start_date : params.end_date, cols]
+        if not windowed.notna().any().any():
+            return _missing_data_result(
+                params,
+                f"no external_factors coverage between "
+                f"{params.start_date} and {params.end_date}",
+            )
 
     # Required datasets are present past the missing check; keep frames
     # for mypy either way.

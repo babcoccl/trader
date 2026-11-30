@@ -688,14 +688,46 @@ def test_coinbase_premium_min_premium() -> None:
 def test_regime_composite_premium_mixed_mode() -> None:
     if service.load_factors() is None:
         pytest.skip("factors CSV not present")
+
+    def run(mode: str):
+        return service.execute_backtest(
+            _params(
+                strategy_sleeve="regime_composite",
+                params={"mixed_mode": mode, "downtrend_mode": "cash"},
+            )
+        )
+
+    premium = run("premium")
+    assert premium.compact_summary["data_status"] == "ok"
+    mixed = premium.compact_summary["oos_regimes"]["mixed"]
+    assert mixed["trades"] > 0
+
+    cash = run("cash")
+    cash_mixed = cash.compact_summary["oos_regimes"]["mixed"]
+    assert (
+        mixed["net_pnl_pct"],
+        mixed["trades"],
+    ) != (
+        cash_mixed["net_pnl_pct"],
+        cash_mixed["trades"],
+    )
+
+
+def test_premium_window_without_coverage_is_missing() -> None:
+    """A backtest window before the Coinbase history starts (April 2018)
+    reports missing, not a zero-trade success."""
+    if service.load_factors() is None:
+        pytest.skip("factors CSV not present")
     result = service.execute_backtest(
         _params(
-            strategy_sleeve="regime_composite",
-            params={"mixed_mode": "premium", "downtrend_mode": "cash"},
+            strategy_sleeve="coinbase_premium",
+            start_date="2017-09-01",
+            end_date="2018-03-01",
+            params={},
         )
     )
-    assert result.compact_summary["data_status"] == "ok"
-    assert "mixed" in result.compact_summary["oos_regimes"]
+    assert result.compact_summary["data_status"] == "missing"
+    assert "coverage" in result.compact_summary["message"]
 
 
 def test_regime_composite_premium_missing_factors(monkeypatch) -> None:

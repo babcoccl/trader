@@ -383,6 +383,58 @@ export interface BacktestSweepResult {
   combined_markdown: string;
 }
 
+export interface FactorSpec {
+  category: string;
+  params: Record<string, number>;
+  bounds: Record<string, [number, number]>;
+}
+
+export interface FactorPresets {
+  factors: Record<string, FactorSpec>;
+  default_horizons: number[];
+  assets: string[];
+  regimes: string[];
+  data_availability: Record<
+    string,
+    { status: string; start?: string; end?: string }
+  >;
+}
+
+export interface FactorBoardParams {
+  assets?: string[];
+  horizons?: number[];
+  regime_filter?: string;
+  factors?: string[] | null;
+  param_overrides?: Record<string, Record<string, number>>;
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+export interface FactorScoreRow {
+  factor: string;
+  asset: string;
+  h: number;
+  data_status: string;
+  is_ic: number | string | null;
+  is_t_eff: number | string | null;
+  oos_ic: number | null;
+  oos_t_eff: number | null;
+  oos_n: number;
+  oos_q5_q1_bps: number | null;
+  full_ic: number | null;
+  verdict: string;
+}
+
+export interface FactorBoardResult {
+  rows: FactorScoreRow[];
+  compact_report: string;
+  data_range: Record<string, unknown>;
+  data_availability: Record<
+    string,
+    { status: string; start?: string; end?: string }
+  >;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -482,6 +534,13 @@ export const api = {
     base?: BacktestParams;
   }) =>
     request<BacktestSweepResult>("/api/backtests/sweep", {
+      method: "POST",
+      body: JSON.stringify(params),
+    }),
+  getFactorPresets: () =>
+    request<FactorPresets>("/api/backtest/factors/presets"),
+  runFactorScan: (params: FactorBoardParams) =>
+    request<FactorBoardResult>("/api/backtest/factors", {
       method: "POST",
       body: JSON.stringify(params),
     }),

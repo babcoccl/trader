@@ -13,11 +13,14 @@ Usage::
 
 import csv
 import json
+import math
 import sys
 import time
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 from trader.core.clock import Clock, SystemClock
 
@@ -86,12 +89,20 @@ def main() -> int:
     parser.add_argument(
         "--intraday", action="store_true", help="write btc_eth_intraday_1h.csv"
     )
+    parser.add_argument(
+        "--factors", action="store_true", help="write factors_daily.csv"
+    )
+    parser.add_argument(
+        "--etf-csv", help="manual ETF flow CSV merged into --factors output"
+    )
     args = parser.parse_args()
     if args.funding:
         write_funding()
     if args.intraday:
         write_intraday()
-    if (args.funding or args.intraday) and not args.daily:
+    if args.factors:
+        write_factors(Path(args.etf_csv) if args.etf_csv else None)
+    if (args.funding or args.intraday or args.factors) and not args.daily:
         return 0
     data = {sym: fetch_daily(pair) for pair, sym in PAIRS.items()}
     dates = sorted({d for rows in data.values() for d in rows})
@@ -125,9 +136,19 @@ INTRADAY_START = datetime(2020, 1, 1, tzinfo=UTC)
 MS_HOUR = 3_600_000
 
 
-def _get(url: str) -> list:
-    with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310
+def _open(url: str) -> Any:
+    req = urllib.request.Request(url, headers={"User-Agent": "trader/1.0"})
+    return urllib.request.urlopen(req, timeout=30)  # noqa: S310
+
+
+def _get(url: str) -> Any:
+    with _open(url) as resp:
         return json.loads(resp.read())
+
+
+def _get_text(url: str) -> str:
+    with _open(url) as resp:
+        return str(resp.read().decode())
 
 
 def fetch_funding(instrument: str, clock: Clock | None = None) -> dict[str, float]:
@@ -215,6 +236,184 @@ def write_intraday() -> None:
                 row += list(ohlc) if ohlc else ["", "", "", ""]
             w.writerow(row)
     print(f"wrote {INTRADAY_OUT} ({len(stamps)} hours)")
+
+
+FACTORS_OUT = OUT.parent / "factors_daily.csv"
+CB_CANDLES = "https://api.exchange.coinbase.com/products/{}/candles"
+LLAMA_CHARTS = "https://stablecoins.llama.fi/stablecoincharts/all"
+FARSIDE = {
+    "btc_etf_flow_musd": "https://farside.co.uk/bitcoin-etf-flow-all-data/",
+    "eth_etf_flow_musd": "https://farside.co.uk/ethereum-etf-flow-all-data/",
+}
+FACTORS_START = datetime(2018, 4, 1, tzinfo=UTC)
+FACTOR_FIELDS = (
+    "cb_btc_close",
+    "cb_eth_close",
+    "stablecoin_mcap_usd",
+    "btc_etf_flow_musd",
+    "eth_etf_flow_musd",
+)
+CB_CHUNK_DAYS = 300  # Coinbase returns at most 300 candles per request
+
+
+def fetch_coinbase_close(product: str, clock: Clock | None = None) -> dict[str, float]:
+    """{YYYY-MM-DD: daily close} from Coinbase Exchange public candles."""
+    rows: dict[str, float] = {}
+    clock = clock or SystemClock()
+    end = clock.now()
+    today_s = int(end.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    start = FACTORS_START
+    while start < end:
+        chunk_end = min(start + timedelta(days=CB_CHUNK_DAYS), end)
+        candles = _get(
+            f"{CB_CANDLES.format(product)}?granularity=86400"
+            f"&start={start.isoformat()}&end={chunk_end.isoformat()}"
+        )
+        # [time, low, high, open, close, volume], newest first.
+        for c in candles:
+            if int(c[0]) >= today_s:  # still-open day
+                continue
+            day = datetime.fromtimestamp(int(c[0]), tz=UTC).strftime("%Y-%m-%d")
+            rows[day] = float(c[4])
+        start = chunk_end
+        if chunk_end >= end:
+            break
+        time.sleep(0.2)
+    return rows
+
+
+def fetch_stablecoin_mcap() -> dict[str, float]:
+    """{YYYY-MM-DD: total stablecoin supply USD} from DefiLlama."""
+    rows: dict[str, float] = {}
+    for r in _get(LLAMA_CHARTS):
+        day = datetime.fromtimestamp(int(r["date"]), tz=UTC).strftime("%Y-%m-%d")
+        rows[day] = float(r["totalCirculatingUSD"]["peggedUSD"])
+    return rows
+
+
+def _parse_flow_cell(text: str) -> float:
+    """Farside total cell: ``(318.2)`` is -318.2, ``-``/blank is NaN."""
+    t = text.strip().replace(",", "").replace("$", "")
+    if not t or t in ("-", "–", "—"):
+        return float("nan")
+    neg = t.startswith("(") and t.endswith(")")
+    if neg:
+        t = t[1:-1]
+    try:
+        v = float(t)
+    except ValueError:
+        return float("nan")
+    return -v if neg else v
+
+
+class _RowParser(HTMLParser):
+    """Collects every <tr> as a list of cell texts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = ""
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell += data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("td", "th") and self._cell is not None:
+            assert self._row is not None
+            self._row.append(self._cell)
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+
+def fetch_farside_flows(url: str) -> dict[str, float]:
+    """{YYYY-MM-DD: total net flow $M} from a Farside ETF flow table."""
+    parser = _RowParser()
+    parser.feed(_get_text(url))
+    rows: dict[str, float] = {}
+    for cells in parser.rows:
+        if len(cells) < 2:
+            continue
+        try:
+            day = datetime.strptime(cells[0].strip(), "%d %B %Y")
+        except ValueError:
+            try:
+                day = datetime.strptime(cells[0].strip(), "%d %b %Y")
+            except ValueError:
+                continue
+        rows[day.strftime("%Y-%m-%d")] = _parse_flow_cell(cells[-1])
+    return rows
+
+
+def _iso_day(text: str) -> str | None:
+    """Normalize a manual date to YYYY-MM-DD; None when unreadable."""
+    t = text.strip()
+    if not t:
+        return None
+    for fmt in (None, "%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%d %B %Y", "%d %b %Y"):
+        try:
+            day = (
+                datetime.fromisoformat(t) if fmt is None else datetime.strptime(t, fmt)
+            )
+            return day.strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+def _merge_etf_csv(path: Path, data: dict[str, dict[str, float]]) -> None:
+    """Merge a manual CSV: columns date,btc_etf_flow_musd,eth_etf_flow_musd."""
+    with path.open(newline="") as f:
+        for row in csv.DictReader(f):
+            day = _iso_day(row.get("date") or "")
+            if day is None:
+                continue
+            for field in FARSIDE:
+                raw = (row.get(field) or "").strip()
+                if raw:
+                    try:
+                        data[field][day] = float(raw)
+                    except ValueError:
+                        pass
+
+
+def write_factors(etf_csv: Path | None = None, clock: Clock | None = None) -> None:
+    data: dict[str, dict[str, float]] = {
+        "cb_btc_close": fetch_coinbase_close("BTC-USD", clock),
+        "cb_eth_close": fetch_coinbase_close("ETH-USD", clock),
+        "stablecoin_mcap_usd": fetch_stablecoin_mcap(),
+    }
+    for field, url in FARSIDE.items():
+        try:
+            data[field] = fetch_farside_flows(url)
+        except Exception as exc:  # best-effort: keep the other columns
+            print(
+                f"warning: Farside fetch for {field} failed ({exc}); writing NaN",
+                file=sys.stderr,
+            )
+            data[field] = {}
+    if etf_csv is not None:
+        _merge_etf_csv(etf_csv, data)
+    dates = sorted({d for rows in data.values() for d in rows})
+    with FACTORS_OUT.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["date", *FACTOR_FIELDS])
+        for day in dates:
+            row = [day]
+            for field in FACTOR_FIELDS:
+                v = data[field].get(day)
+                row.append("" if v is None or math.isnan(v) else v)
+            w.writerow(row)
+    print(f"wrote {FACTORS_OUT} ({len(dates)} days)")
 
 
 if __name__ == "__main__":

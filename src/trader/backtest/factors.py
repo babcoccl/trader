@@ -1,12 +1,14 @@
 """Factor board: causal factor screening over bundled daily data.
 
-Ten strictly causal daily factors for BTC and ETH, scored against forward
+Strictly causal daily factors for BTC and ETH, scored against forward
 returns executed at ``open[D]`` (no overnight lookahead). Spearman IC,
 overlap-adjusted t-stat, and top-minus-bottom quintile spread decide
 whether a (factor, asset, horizon) survives out-of-sample.
 
-Data: ``btc_eth_daily.csv`` (open/close) plus ``funding_daily.csv`` when
-present; funding factors emit no rows when the file is missing.
+Data: ``btc_eth_daily.csv`` (open/close) plus ``funding_daily.csv`` and
+``factors_daily.csv`` (external non-price series) when present; factors
+whose source is absent or too short emit all-NaN rows with
+``data_status`` = ``missing`` / ``insufficient``.
 """
 
 import json
@@ -81,6 +83,37 @@ def _funding_zscore(
     ) / funding.rolling(lookback, min_periods=2).std()
 
 
+def _coinbase_premium_z(
+    ext: pd.Series, close: pd.Series, window: int = 3, lookback: int = 30
+) -> pd.Series:
+    prem = (ext - close) / close
+    sm = prem.rolling(window, min_periods=1).mean()
+    return (sm - sm.rolling(lookback, min_periods=window).mean()) / sm.rolling(
+        lookback, min_periods=2
+    ).std()
+
+
+def _stablecoin_supply_chg(ext: pd.Series, window: int = 30) -> pd.Series:
+    # fill_method=None: gaps and the post-series tail stay NaN instead of
+    # scoring changes against forward-filled stale supply.
+    return ext.pct_change(window, fill_method=None)
+
+
+def _etf_flow_streak(ext: pd.Series, window: int = 5, lookback: int = 30) -> pd.Series:
+    # Flows exist only on ETF trading days; missing days inside the
+    # reported range are zero-flow days. Days before the first
+    # observation stay NaN so the factor never scores synthetic zeros.
+    first = ext.first_valid_index()
+    if first is None:
+        return ext
+    flow = ext.fillna(0.0)
+    flow[flow.index < first] = np.nan
+    return (
+        flow.rolling(window, min_periods=1).sum()
+        / flow.rolling(lookback, min_periods=window).std()
+    )
+
+
 def _dow_return_bias(close: pd.Series, weeks: int = 26) -> pd.Series:
     ret = close.pct_change()
     dow = cast(pd.DatetimeIndex, ret.index).day_of_week
@@ -150,6 +183,29 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
         "bounds": {"short": [1, 7], "lookback": [20, 60]},
         "fn": _funding_zscore,
     },
+    "coinbase_premium_z": {
+        "category": "external",
+        "ext_col": "cb_{a}_close",
+        "needs_close": True,
+        "params": {"window": 3, "lookback": 30},
+        "bounds": {"window": [1, 7], "lookback": [20, 60]},
+        "fn": _coinbase_premium_z,
+    },
+    "stablecoin_supply_chg": {
+        "category": "external",
+        "ext_col": "stablecoin_mcap_usd",
+        "params": {"window": 30},
+        "bounds": {"window": [7, 90]},
+        "fn": _stablecoin_supply_chg,
+    },
+    "etf_flow_streak_5d": {
+        "category": "external",
+        "ext_col": "{a}_etf_flow_musd",
+        "oos_only": True,  # spot ETFs launched Jan 2024: OOS-only by design
+        "params": {"window": 5, "lookback": 30},
+        "bounds": {"window": [3, 10], "lookback": [20, 60]},
+        "fn": _etf_flow_streak,
+    },
     "dow_return_bias": {
         "category": "calendar",
         "causal": True,  # fn shifts inside the weekday group
@@ -177,6 +233,7 @@ def compute_asset_factors(
     funding: pd.DataFrame | None,
     asset: str,
     param_overrides: dict[str, dict[str, Any]] | None = None,
+    external: pd.DataFrame | None = None,
 ) -> dict[str, pd.Series]:
     """Factors for one asset: single-asset factors use that asset's close."""
     overrides = param_overrides or {}
@@ -189,6 +246,19 @@ def compute_asset_factors(
             if funding is None or col not in funding.columns:
                 continue
             raw = spec["fn"](funding[col].astype(float), **params)
+        elif cat == "external":
+            ext_col = spec["ext_col"].format(a=asset.lower())
+            if col not in closes.columns:
+                continue
+            if external is None or ext_col not in external.columns:
+                # Keep the row visible: all-NaN scores plus data_status.
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            series = external[ext_col].astype(float).reindex(closes.index)
+            if spec.get("needs_close"):
+                raw = spec["fn"](series, closes[col], **params)
+            else:
+                raw = spec["fn"](series, **params)
         elif name == "eth_btc_mom":
             if not {"BTC-USD", "ETH-USD"} <= set(closes.columns):
                 continue
@@ -218,7 +288,7 @@ def _spearman(f: pd.Series, r: pd.Series) -> tuple[float, int]:
     return ic, n
 
 
-def _clean(v: float | int) -> float | int | None:
+def _clean(v: float | int | str | None) -> float | int | str | None:
     """Non-finite scores become ``None`` so JSON output stays strict."""
     if isinstance(v, float) and not np.isfinite(v):
         return None
@@ -297,9 +367,10 @@ def run_board(
     history, not NaN.
     """
     opens, closes = load_prices()
-    # Pass the path explicitly: load_funding's default bound the bundled
-    # path at definition time, so a --funding-csv override needs this.
+    # Pass the path explicitly: the loaders' defaults bound the bundled
+    # paths at definition time, so CSV overrides need this.
     funding = service.load_funding(service.FUNDING_CSV)
+    external = service.load_factors(service.FACTORS_CSV)
     rmask = regime_mask(closes, regime_filter)
     period = closes.index >= (start or IS_START)
     rows: list[dict[str, Any]] = []
@@ -307,9 +378,43 @@ def run_board(
         col = f"{asset}-USD"
         if col not in closes.columns:
             continue
-        factors = compute_asset_factors(closes, funding, asset, param_overrides)
+        factors = compute_asset_factors(
+            closes, funding, asset, param_overrides, external
+        )
         open_col = opens[col] if col in opens.columns else None
         for fname, fvals in factors.items():
+            spec = FACTOR_SPECS[fname]
+            cat = spec["category"]
+            if cat == "external":
+                src = external
+                key = spec["ext_col"].format(a=asset.lower())
+            elif cat == "positioning":
+                src, key = funding, col
+            else:
+                src, key = closes, col
+            if src is None or key not in src.columns:
+                status = "missing"
+            # Availability counts only the scored window: a source whose
+            # data all sits past `end` reports insufficient, not ok.
+            # Mask, not .loc slicing: input CSVs may be unordered.
+            elif (
+                int(
+                    fvals.loc[
+                        (fvals.index >= pd.Timestamp(start or IS_START))
+                        & (
+                            fvals.index <= pd.Timestamp(end)
+                            if end is not None
+                            else True
+                        )
+                    ]
+                    .notna()
+                    .sum()
+                )
+                < MIN_OBS
+            ):
+                status = "insufficient"
+            else:
+                status = "ok"
             for h in horizons:
                 fwd = forward_returns(open_col, closes[col], h)
                 # Entries stop h days before each boundary so a scored
@@ -333,19 +438,33 @@ def run_board(
                     for split, m in masks.items()
                 }
                 is_s, oos_s = stats["is_2018_2021"], stats["oos_2022_plus"]
-                verdict = _verdict(
-                    float(is_s["ic"]),
-                    float(oos_s["ic"]),
-                    float(oos_s["t_eff"]),
-                    float(oos_s["q5_q1_bps"]),
-                )
+                if spec.get("oos_only"):
+                    # IS has no data by design: score OOS against itself.
+                    verdict = _verdict(
+                        float(oos_s["ic"]),
+                        float(oos_s["ic"]),
+                        float(oos_s["t_eff"]),
+                        float(oos_s["q5_q1_bps"]),
+                    )
+                    is_ic: float | str | None = "n/a"
+                    is_t_eff: float | str | None = "n/a"
+                else:
+                    verdict = _verdict(
+                        float(is_s["ic"]),
+                        float(oos_s["ic"]),
+                        float(oos_s["t_eff"]),
+                        float(oos_s["q5_q1_bps"]),
+                    )
+                    is_ic = is_s["ic"]
+                    is_t_eff = is_s["t_eff"]
                 rows.append(
                     {
                         "factor": fname,
                         "asset": asset,
                         "h": h,
-                        "is_ic": _clean(is_s["ic"]),
-                        "is_t_eff": _clean(is_s["t_eff"]),
+                        "data_status": status,
+                        "is_ic": _clean(is_ic),
+                        "is_t_eff": _clean(is_t_eff),
                         "oos_ic": _clean(oos_s["ic"]),
                         "oos_t_eff": _clean(oos_s["t_eff"]),
                         "oos_n": oos_s["n_obs"],

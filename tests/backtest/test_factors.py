@@ -1,14 +1,18 @@
 """Factor board: causality, scoring and CLI smoke tests."""
 
+import csv
+import io
 import json
 import subprocess
 import sys
+import urllib.error
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from trader.backtest import factors
+from trader.backtest import factors, service
 
 
 def _series(vals: list[float], start: str = "2020-01-01") -> pd.Series:
@@ -149,3 +153,116 @@ def test_end_cutoff_excludes_post_end_exits(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(factors, "load_prices", lambda: (opens_mut, closes_mut))
     rows_mut = factors.run_board(end=cutoff, horizons=(1, 5, 10))
     assert rows_mut == rows_clean
+
+
+def _load_fetch_mod():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "fetch_backtest_data",
+        Path(__file__).resolve().parents[2] / "scripts/fetch_backtest_data.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.time.sleep = lambda *_a, **_k: None
+    return mod
+
+
+def _fake_factor_http(mod, monkeypatch: pytest.MonkeyPatch, urls: list[str]):
+    def fake_get(url: str):
+        urls.append(url)
+        if "coinbase" in url:
+            return [[1_592_006_400, 1.0, 1.0, 1.0, 50_000.0, 1.0]]
+        return [
+            {
+                "date": "1700000000",
+                "totalCirculatingUSD": {"peggedUSD": 1.3e11},
+            }
+        ]
+
+    def fake_text(url: str):
+        raise urllib.error.HTTPError(url, 403, "Forbidden", None, io.BytesIO(b""))
+
+    monkeypatch.setattr(mod, "_get", fake_get)
+    monkeypatch.setattr(mod, "_get_text", fake_text)
+
+
+def test_fetch_factors_clock_freezes_window_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FrozenClock fixes the Coinbase fetch window's end timestamp."""
+    from trader.core.clock import FrozenClock
+
+    mod = _load_fetch_mod()
+    urls: list[str] = []
+    _fake_factor_http(mod, monkeypatch, urls)
+    frozen = pd.Timestamp("2020-06-15T00:00:00Z")
+    mod.fetch_coinbase_close("BTC-USD", clock=FrozenClock(frozen.to_pydatetime()))
+    ends = [u.split("end=")[1] for u in urls]
+    assert ends[-1] == frozen.isoformat()
+
+
+def test_farside_failure_keeps_other_factor_columns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A blocked Farside still writes a valid Coinbase/DefiLlama CSV."""
+    from trader.core.clock import FrozenClock
+
+    mod = _load_fetch_mod()
+    _fake_factor_http(mod, monkeypatch, [])
+    out = tmp_path / "factors_daily.csv"
+    monkeypatch.setattr(mod, "FACTORS_OUT", out)
+    mod.write_factors(
+        clock=FrozenClock(pd.Timestamp("2020-06-15", tz="UTC").to_pydatetime())
+    )
+    rows = list(csv.DictReader(out.open()))
+    assert rows
+    assert any(r["cb_btc_close"] == "50000.0" for r in rows)
+    assert any(r["stablecoin_mcap_usd"] == "130000000000.0" for r in rows)
+    assert all(r["btc_etf_flow_musd"] == "" for r in rows)
+    assert all(r["eth_etf_flow_musd"] == "" for r in rows)
+
+
+def test_farside_parses_parenthesized_negatives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_fetch_mod()
+    html = (
+        "<table><tr><th>Date</th><th>IBIT</th><th>Total</th></tr>"
+        "<tr><td>11 January 2024</td><td>10.0</td><td>(318.2)</td></tr>"
+        "<tr><td>12 January 2024</td><td>5.0</td><td>412.5</td></tr>"
+        "<tr><td>13 January 2024</td><td>0</td><td>-</td></tr></table>"
+    )
+    monkeypatch.setattr(mod, "_get_text", lambda _url: html)
+    flows = mod.fetch_farside_flows("https://farside.co.uk/x")
+    assert flows["2024-01-11"] == pytest.approx(-318.2)
+    assert flows["2024-01-12"] == pytest.approx(412.5)
+    assert np.isnan(flows["2024-01-13"])
+
+
+def test_missing_factors_csv_marks_external_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No factors_daily.csv: built-ins stay ok, externals report missing."""
+    monkeypatch.setattr(service, "FACTORS_CSV", tmp_path / "nope.csv")
+    rows = factors.run_board(assets=("BTC",), horizons=(1,))
+    by_factor = {r["factor"]: r for r in rows}
+    assert by_factor["vol_compression_pct"]["data_status"] == "ok"
+    assert by_factor["vol_compression_pct"]["is_ic"] is not None
+    for name in ("coinbase_premium_z", "stablecoin_supply_chg", "etf_flow_streak_5d"):
+        assert by_factor[name]["data_status"] == "missing"
+        assert by_factor[name]["verdict"] == "insufficient"
+    assert by_factor["etf_flow_streak_5d"]["is_ic"] == "n/a"
+
+
+def test_data_status_bounded_by_end_cutoff() -> None:
+    """ETF flows start 2024-01-11: a 2023 cutoff must not report them ok."""
+    if not service.FACTORS_CSV.exists():
+        pytest.skip("factors_daily.csv not fetched")
+    rows = factors.run_board(assets=("BTC",), horizons=(1,), end="2023-12-31")
+    etf = next(r for r in rows if r["factor"] == "etf_flow_streak_5d")
+    assert etf["data_status"] == "insufficient"
+    rows_full = factors.run_board(assets=("BTC",), horizons=(1,))
+    etf_full = next(r for r in rows_full if r["factor"] == "etf_flow_streak_5d")
+    assert etf_full["data_status"] == "ok"

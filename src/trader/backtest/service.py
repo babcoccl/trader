@@ -279,10 +279,22 @@ def execute_backtest(
 DATA_DIR = Path(__file__).resolve().parent / "data"
 FUNDING_CSV = DATA_DIR / "funding_daily.csv"
 INTRADAY_CSV = DATA_DIR / "btc_eth_intraday_1h.csv"
+FACTORS_CSV = DATA_DIR / "factors_daily.csv"
 
 
 def load_funding(path: Path = FUNDING_CSV) -> pd.DataFrame | None:
     """Daily funding rates, columns ``date, <SYM>-USD, ...``. None if absent."""
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["date"]).set_index("date")
+
+
+def load_factors(path: Path = FACTORS_CSV) -> pd.DataFrame | None:
+    """Daily non-price series (Coinbase close, stablecoin mcap, ETF flows).
+
+    Columns ``date, cb_btc_close, cb_eth_close, stablecoin_mcap_usd,
+    btc_etf_flow_musd, eth_etf_flow_musd``. None if absent.
+    """
     if not path.exists():
         return None
     return pd.read_csv(path, parse_dates=["date"]).set_index("date")

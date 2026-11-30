@@ -13,10 +13,13 @@ import pandas as pd
 
 from trader.strategy import ensemble, regime, sizing
 from trader.strategy.sleeves import (
+    _regime_column as _regime_column,
+)
+from trader.strategy.sleeves import (
     funding_downtrend_weights as funding_downtrend_weights,
 )
 from trader.strategy.sleeves import (
-    regime_composite_weights as regime_composite_weights,
+    regime_composite_weights as _regime_composite_weights,
 )
 from trader.strategy.sleeves import (
     rules_on as rules_on,
@@ -152,6 +155,7 @@ def coinbase_premium_weights(
     max_abs_premium: float = 0.03,
     regime_filter: str = "all",
     assets: list[str] | None = None,
+    min_premium: float | None = None,
 ) -> pd.DataFrame:
     """Hold ``max_weight`` per asset while the Coinbase premium z-score is high.
 
@@ -161,7 +165,11 @@ def coinbase_premium_weights(
     de-peg glitch cannot fire a phantom entry. A day with a missing or
     masked premium can exit a position but never enters one on stale
     smoothed values. Entry needs the BTC-anchored regime allowed by
-    ``regime_filter``, z >= ``z_entry`` and no cooldown; exits fire on a
+    ``regime_filter`` (``all``, ``non_uptrend``, ``downtrend``,
+    ``not_downtrend`` or ``mixed``), z >= ``z_entry``, no cooldown and,
+    when ``min_premium`` is set, a smoothed premium ``sm >= min_premium``
+    (e.g. 0.0 blocks entries while Coinbase still trades below local);
+    exits fire on a
     disallowed regime, z < ``z_exit``, or ``hold_days`` in position — a
     timeout exit while z is still high starts a cooldown until z resets
     below ``z_entry``, so the sleeve cannot churn the fee right back on.
@@ -179,7 +187,13 @@ def coinbase_premium_weights(
         raise ValueError(f"hold_days must be >= 0, got {hold_days}")
     if max_weight <= 0:
         raise ValueError(f"max_weight must be positive, got {max_weight}")
-    if regime_filter not in ("all", "non_uptrend", "downtrend"):
+    if regime_filter not in (
+        "all",
+        "non_uptrend",
+        "downtrend",
+        "not_downtrend",
+        "mixed",
+    ):
         raise ValueError(f"unknown regime_filter {regime_filter!r}")
 
     symbols = assets or ["BTC", "ETH"]
@@ -189,8 +203,12 @@ def coinbase_premium_weights(
         eligible = pd.Series(True, index=closes.index)
     elif regime_filter == "non_uptrend":
         eligible = labels.isin(("mixed", "downtrend"))
-    else:
+    elif regime_filter == "downtrend":
         eligible = labels == "downtrend"
+    elif regime_filter == "not_downtrend":
+        eligible = labels.isin(("uptrend", "mixed"))
+    else:
+        eligible = labels == "mixed"
 
     w = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
     for asset in symbols:
@@ -207,6 +225,7 @@ def coinbase_premium_weights(
         ).std()
         z = z.where(prem.notna())
 
+        sm_np = sm.to_numpy()
         in_pos = False
         cooldown = False
         days_held = 0
@@ -228,11 +247,101 @@ def coinbase_premium_weights(
             else:
                 if not finite or zi < z_entry:
                     cooldown = False
-                if eligible.iloc[i] and not cooldown and finite and zi >= z_entry:
+                premium_ok = min_premium is None or (
+                    np.isfinite(sm_np[i]) and sm_np[i] >= min_premium
+                )
+                if (
+                    eligible.iloc[i]
+                    and not cooldown
+                    and finite
+                    and zi >= z_entry
+                    and premium_ok
+                ):
                     in_pos = True
                     days_held = 0
             if in_pos:
                 w.iat[i, loc] = max_weight
+    return w
+
+
+def regime_composite_weights(
+    closes: pd.DataFrame,
+    funding: pd.DataFrame | None = None,
+    rule_set: str = "50_200",
+    vol_target: float = 0.40,
+    mixed_mode: str = "dip",
+    downtrend_mode: str = "funding",
+    dip_z: float = 2.0,
+    dip_hold_days: int = 5,
+    dip_weight: float = 0.25,
+    regime_symbol: str = "BTC",
+    external: pd.DataFrame | None = None,
+    premium_window: int = 3,
+    premium_lookback: int = 30,
+    premium_z_entry: float = 1.0,
+    premium_z_exit: float = 0.0,
+    premium_hold_days: int = 10,
+    premium_weight: float = 0.25,
+    premium_min: float | None = 0.0,
+    premium_assets: list[str] | None = None,
+) -> pd.DataFrame:
+    """``trader.strategy.sleeves.regime_composite_weights`` plus
+    ``mixed_mode="premium"``: on mixed-regime days the sleeve holds the
+    Coinbase-premium position (``coinbase_premium_weights`` with
+    ``regime_filter="mixed"``) instead of dip-buys, trend or cash.
+    ``premium_assets`` defaults to every asset in ``closes``.
+    """
+    if mixed_mode != "premium":
+        return _regime_composite_weights(
+            closes,
+            funding,
+            rule_set=rule_set,
+            vol_target=vol_target,
+            mixed_mode=mixed_mode,
+            downtrend_mode=downtrend_mode,
+            dip_z=dip_z,
+            dip_hold_days=dip_hold_days,
+            dip_weight=dip_weight,
+            regime_symbol=regime_symbol,
+        )
+    if external is None:
+        raise ValueError("external_factors required for mixed_mode='premium'")
+    w = _regime_composite_weights(
+        closes,
+        funding,
+        rule_set=rule_set,
+        vol_target=vol_target,
+        mixed_mode="cash",
+        downtrend_mode=downtrend_mode,
+        dip_z=dip_z,
+        dip_hold_days=dip_hold_days,
+        dip_weight=dip_weight,
+        regime_symbol=regime_symbol,
+    )
+    pw = coinbase_premium_weights(
+        closes,
+        external,
+        window=premium_window,
+        lookback=premium_lookback,
+        z_entry=premium_z_entry,
+        z_exit=premium_z_exit,
+        hold_days=premium_hold_days,
+        max_weight=premium_weight,
+        min_premium=premium_min,
+        regime_filter="mixed",
+        assets=premium_assets
+        or [c.split("-")[0].split("/")[0] for c in closes.columns],
+    )
+    # The composite's mixed days can differ from the premium leg's own
+    # labels when rule_set="20_100": mask to the composite's regimes so
+    # weight lands only on rows the composite calls mixed (flat in cash
+    # mode), never on uptrend/downtrend rows.
+    sma_periods = (50, 100, 200) if rule_set == "50_200" else (20, 50, 100)
+    on = rules_on(closes[_regime_column(closes, regime_symbol)], sma_periods)
+    pw.loc[on.map(regime.trend) != "mixed"] = 0.0
+    w = w + pw
+    gross = w.sum(axis=1)
+    w.loc[gross > 1.0] = w.loc[gross > 1.0].div(gross.loc[gross > 1.0], axis=0)
     return w
 
 
@@ -272,11 +381,19 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "dip_hold_days": 5,
             "dip_weight": 0.25,
             "idle_cash_apy": 0.0,
+            "premium_window": 3,
+            "premium_lookback": 30,
+            "premium_z_entry": 1.0,
+            "premium_z_exit": 0.0,
+            "premium_hold_days": 10,
+            "premium_weight": 0.25,
+            "premium_min": 0.0,
+            "premium_assets": None,
         },
         "bounds": {
             "rule_set": ["50_200", "20_100"],
             "rebalance_band": [0.05, 0.20],
-            "mixed_mode": ["trend", "dip", "cash"],
+            "mixed_mode": ["trend", "dip", "cash", "premium"],
             "downtrend_mode": ["cash", "funding"],
             "idle_cash_apy": [0.0, 0.05],
         },
@@ -314,8 +431,9 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "max_weight": 0.25,
             "max_abs_premium": 0.03,
             "regime_filter": "all",
+            "min_premium": None,
             "assets": ["BTC", "ETH"],
-            "rebalance_band": 0.0,
+            "rebalance_band": 0.15,
         },
         "bounds": {
             "window": [1, 7],
@@ -325,6 +443,7 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "hold_days": [0, 30],
             "max_weight": [0.05, 0.50],
             "max_abs_premium": [0.005, 0.10],
+            "min_premium": [-0.01, 0.01],
         },
     },
     "trend_long_short_fut": {

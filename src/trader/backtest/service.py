@@ -407,6 +407,21 @@ def _candidate_weights(
                 dip_z=float(p["dip_z"]),
                 dip_hold_days=int(p["dip_hold_days"]),
                 dip_weight=float(p["dip_weight"]),
+                external=external_df if str(p["mixed_mode"]) == "premium" else None,
+                premium_window=int(p["premium_window"]),
+                premium_lookback=int(p["premium_lookback"]),
+                premium_z_entry=float(p["premium_z_entry"]),
+                premium_z_exit=float(p["premium_z_exit"]),
+                premium_hold_days=int(p["premium_hold_days"]),
+                premium_weight=float(p["premium_weight"]),
+                premium_min=(
+                    None if p["premium_min"] is None else float(p["premium_min"])
+                ),
+                premium_assets=(
+                    [a.strip() for a in p["premium_assets"].split(",") if a.strip()]
+                    if isinstance(p["premium_assets"], str)
+                    else p["premium_assets"]
+                ),
             ),
             None,
         )
@@ -423,6 +438,9 @@ def _candidate_weights(
                 max_weight=float(p["max_weight"]),
                 max_abs_premium=float(p["max_abs_premium"]),
                 regime_filter=str(p["regime_filter"]),
+                min_premium=(
+                    None if p["min_premium"] is None else float(p["min_premium"])
+                ),
                 # The UI sends overrides as raw text: a "BTC,ETH" or
                 # "ETH" string must split into symbols, not characters.
                 assets=(
@@ -461,10 +479,15 @@ def _execute_candidate(
     cost = tier_cost_model(tier, params.execution_mode)
 
     needs = preset["requires"]
+    # regime_composite only needs factors_daily.csv in premium mixed mode;
+    # other modes run without it.
+    needs_external = "external_factors" in needs or (
+        sleeve == "regime_composite" and p.get("mixed_mode") == "premium"
+    )
     missing: list[str] = []
     funding = load_funding(FUNDING_CSV) if "funding" in needs else None
     intraday = load_intraday(INTRADAY_CSV) if "intraday" in needs else None
-    external = load_factors(FACTORS_CSV) if "external_factors" in needs else None
+    external = load_factors(FACTORS_CSV) if needs_external else None
     if "funding" in needs and funding is None:
         missing.append(
             f"funding ({FUNDING_CSV} — run scripts/fetch_backtest_data.py --funding)"
@@ -473,13 +496,48 @@ def _execute_candidate(
         missing.append(
             f"intraday ({INTRADAY_CSV} — run scripts/fetch_backtest_data.py --intraday)"
         )
-    if "external_factors" in needs and external is None:
+    if needs_external and external is None:
         missing.append(
             f"external_factors ({FACTORS_CSV} — run "
             "scripts/fetch_backtest_data.py --factors)"
         )
     if missing:
         return _missing_data_result(params, "; ".join(missing))
+
+    # A premium run whose requested assets have no Coinbase closes would
+    # silently hold cash through every mixed regime: report missing data
+    # instead of a false success.
+    if (
+        sleeve == "coinbase_premium"
+        or (sleeve == "regime_composite" and p.get("mixed_mode") == "premium")
+    ) and external is not None:
+        pa = p["assets"] if sleeve == "coinbase_premium" else p.get("premium_assets")
+        bases = (
+            [a.strip() for a in pa.split(",") if a.strip()]
+            if isinstance(pa, str)
+            else pa or [u.split("-")[0] for u in params.asset_universe]
+        )
+        if bases and not any(
+            f"cb_{b.lower()}_close" in external.columns for b in bases
+        ):
+            return _missing_data_result(
+                params,
+                f"external_factors ({FACTORS_CSV}) has no Coinbase closes for {bases}",
+            )
+        # Headers alone don't establish coverage: Coinbase history starts
+        # April 2018, after the local price data begins.
+        cols = [
+            f"cb_{b.lower()}_close"
+            for b in bases
+            if f"cb_{b.lower()}_close" in external.columns
+        ]
+        windowed = external.loc[params.start_date : params.end_date, cols]
+        if not windowed.notna().any().any():
+            return _missing_data_result(
+                params,
+                f"no external_factors coverage between "
+                f"{params.start_date} and {params.end_date}",
+            )
 
     # Required datasets are present past the missing check; keep frames
     # for mypy either way.

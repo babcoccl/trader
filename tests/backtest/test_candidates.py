@@ -642,3 +642,76 @@ def test_fee_drag_normalized_by_nav() -> None:
     # Raw-unit accounting would report a much larger number on a run whose
     # equity compounds well above 1.
     assert full["fee_drag_yr"] < 0.05
+
+
+def test_coinbase_premium_not_downtrend_and_mixed_filters() -> None:
+    """regime_filter="not_downtrend" blocks only downtrends; "mixed" fires
+    exclusively on mixed days (0.0 in both uptrend and downtrend)."""
+    from trader.backtest.sleeves import rules_on
+    from trader.strategy import regime
+
+    fn, closes, external = _coinbase_frames()
+    labels = rules_on(closes["BTC-USD"]).map(regime.trend)
+
+    s = fn(closes, external, regime_filter="not_downtrend", hold_days=0)["BTC-USD"]
+    assert s.loc[labels == "downtrend"].max() == 0.0
+    assert s.loc[labels == "uptrend"].max() == 0.25
+
+    s = fn(closes, external, regime_filter="mixed")["BTC-USD"]
+    assert s.loc[labels != "mixed"].max() == 0.0
+
+
+def test_coinbase_premium_min_premium() -> None:
+    """min_premium=0.0 blocks entries while Coinbase trades below local
+    (negative smoothed premium) even when z >= z_entry; a positive premium
+    with z >= 1.0 still enters."""
+    fn, closes, _ = _coinbase_frames()
+    prem = -0.025 + np.arange(len(closes)) * 0.00005  # -2.5% -> -0.5%, rising
+    external = pd.DataFrame(
+        {
+            "cb_btc_close": closes["BTC-USD"] * (1 + prem),
+            "cb_eth_close": closes["ETH-USD"] * (1 + prem),
+        },
+        index=closes.index,
+    )
+    # Rising but negative premium: z fires, sm stays below 0.
+    w = fn(closes, external, regime_filter="all", hold_days=0)
+    assert w["BTC-USD"].max() == 0.25
+    w = fn(closes, external, regime_filter="all", hold_days=0, min_premium=0.0)
+    assert w["BTC-USD"].max() == 0.0
+
+    _, closes_pos, external_pos = _coinbase_frames()
+    w = fn(closes_pos, external_pos, regime_filter="all", hold_days=0, min_premium=0.0)
+    assert w["BTC-USD"].max() == 0.25
+
+
+def test_regime_composite_premium_mixed_mode() -> None:
+    if service.load_factors() is None:
+        pytest.skip("factors CSV not present")
+    result = service.execute_backtest(
+        _params(
+            strategy_sleeve="regime_composite",
+            params={"mixed_mode": "premium", "downtrend_mode": "cash"},
+        )
+    )
+    assert result.compact_summary["data_status"] == "ok"
+    assert "mixed" in result.compact_summary["oos_regimes"]
+
+
+def test_regime_composite_premium_missing_factors(monkeypatch) -> None:
+    """mixed_mode="premium" reports data_status="missing" without
+    factors_daily.csv; mixed_mode="dip" still runs without it."""
+    monkeypatch.setattr(service, "load_factors", lambda *a: None)
+    res = service.execute_backtest(
+        _params(
+            strategy_sleeve="regime_composite",
+            params={"mixed_mode": "premium", "downtrend_mode": "cash"},
+        )
+    )
+    assert res.compact_summary["data_status"] == "missing"
+    assert "external_factors" in res.compact_summary["message"]
+
+    res = service.execute_backtest(
+        _params(strategy_sleeve="regime_composite", params={"mixed_mode": "dip"})
+    )
+    assert res.compact_summary["data_status"] == "ok"

@@ -407,6 +407,21 @@ def _candidate_weights(
                 dip_z=float(p["dip_z"]),
                 dip_hold_days=int(p["dip_hold_days"]),
                 dip_weight=float(p["dip_weight"]),
+                external=external_df if str(p["mixed_mode"]) == "premium" else None,
+                premium_window=int(p["premium_window"]),
+                premium_lookback=int(p["premium_lookback"]),
+                premium_z_entry=float(p["premium_z_entry"]),
+                premium_z_exit=float(p["premium_z_exit"]),
+                premium_hold_days=int(p["premium_hold_days"]),
+                premium_weight=float(p["premium_weight"]),
+                premium_min=(
+                    None if p["premium_min"] is None else float(p["premium_min"])
+                ),
+                premium_assets=(
+                    [a.strip() for a in p["premium_assets"].split(",") if a.strip()]
+                    if isinstance(p["premium_assets"], str)
+                    else p["premium_assets"]
+                ),
             ),
             None,
         )
@@ -423,6 +438,9 @@ def _candidate_weights(
                 max_weight=float(p["max_weight"]),
                 max_abs_premium=float(p["max_abs_premium"]),
                 regime_filter=str(p["regime_filter"]),
+                min_premium=(
+                    None if p["min_premium"] is None else float(p["min_premium"])
+                ),
                 # The UI sends overrides as raw text: a "BTC,ETH" or
                 # "ETH" string must split into symbols, not characters.
                 assets=(
@@ -461,10 +479,15 @@ def _execute_candidate(
     cost = tier_cost_model(tier, params.execution_mode)
 
     needs = preset["requires"]
+    # regime_composite only needs factors_daily.csv in premium mixed mode;
+    # other modes run without it.
+    needs_external = "external_factors" in needs or (
+        sleeve == "regime_composite" and p.get("mixed_mode") == "premium"
+    )
     missing: list[str] = []
     funding = load_funding(FUNDING_CSV) if "funding" in needs else None
     intraday = load_intraday(INTRADAY_CSV) if "intraday" in needs else None
-    external = load_factors(FACTORS_CSV) if "external_factors" in needs else None
+    external = load_factors(FACTORS_CSV) if needs_external else None
     if "funding" in needs and funding is None:
         missing.append(
             f"funding ({FUNDING_CSV} — run scripts/fetch_backtest_data.py --funding)"
@@ -473,7 +496,7 @@ def _execute_candidate(
         missing.append(
             f"intraday ({INTRADAY_CSV} — run scripts/fetch_backtest_data.py --intraday)"
         )
-    if "external_factors" in needs and external is None:
+    if needs_external and external is None:
         missing.append(
             f"external_factors ({FACTORS_CSV} — run "
             "scripts/fetch_backtest_data.py --factors)"

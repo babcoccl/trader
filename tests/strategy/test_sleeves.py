@@ -222,7 +222,8 @@ def test_regime_composite_single_source() -> None:
     """The backtester and the daily cycle call the exact same function."""
     from trader.backtest import sleeves as bt_sleeves
 
-    assert bt_sleeves.regime_composite_weights is sleeves.regime_composite_weights
+    # The backtest wrapper delegates every non-premium mode unchanged.
+    assert bt_sleeves._regime_composite_weights is sleeves.regime_composite_weights
     closes = _fixture_closes()
     pd.testing.assert_frame_equal(
         bt_sleeves.regime_composite_weights(closes, downtrend_mode="cash"),

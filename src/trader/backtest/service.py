@@ -361,9 +361,11 @@ def _candidate_weights(
     p: dict[str, Any],
     closes: pd.DataFrame,
     funding_df: pd.DataFrame,
+    external_df: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.Series | None]:
     """Build a daily candidate's (weights, funding_pnl); tier-independent."""
     from trader.backtest.sleeves import (
+        coinbase_premium_weights,
         funding_downtrend_weights,
         regime_composite_weights,
         trend_long_short_fut_weights,
@@ -371,7 +373,11 @@ def _candidate_weights(
 
     # Same 1-day gap fill the daily engine uses: longer funding gaps stay
     # NaN so stale rates can't read as fresh observations.
-    funding = funding_df.reindex(closes.index).ffill(limit=1)
+    funding = (
+        funding_df
+        if funding_df.empty
+        else funding_df.reindex(closes.index).ffill(limit=1)
+    )
     if sleeve == "funding_downtrend":
         return (
             funding_downtrend_weights(
@@ -401,6 +407,23 @@ def _candidate_weights(
                 dip_z=float(p["dip_z"]),
                 dip_hold_days=int(p["dip_hold_days"]),
                 dip_weight=float(p["dip_weight"]),
+            ),
+            None,
+        )
+    if sleeve == "coinbase_premium":
+        return (
+            coinbase_premium_weights(
+                closes,
+                external_df,
+                window=int(p["window"]),
+                lookback=int(p["lookback"]),
+                z_entry=float(p["z_entry"]),
+                z_exit=float(p["z_exit"]),
+                hold_days=int(p["hold_days"]),
+                max_weight=float(p["max_weight"]),
+                max_abs_premium=float(p["max_abs_premium"]),
+                regime_filter=str(p["regime_filter"]),
+                assets=list(p["assets"]),
             ),
             None,
         )
@@ -435,6 +458,7 @@ def _execute_candidate(
     missing: list[str] = []
     funding = load_funding(FUNDING_CSV) if "funding" in needs else None
     intraday = load_intraday(INTRADAY_CSV) if "intraday" in needs else None
+    external = load_factors(FACTORS_CSV) if "external_factors" in needs else None
     if "funding" in needs and funding is None:
         missing.append(
             f"funding ({FUNDING_CSV} — run scripts/fetch_backtest_data.py --funding)"
@@ -443,12 +467,18 @@ def _execute_candidate(
         missing.append(
             f"intraday ({INTRADAY_CSV} — run scripts/fetch_backtest_data.py --intraday)"
         )
+    if "external_factors" in needs and external is None:
+        missing.append(
+            f"external_factors ({FACTORS_CSV} — run "
+            "scripts/fetch_backtest_data.py --factors)"
+        )
     if missing:
         return _missing_data_result(params, "; ".join(missing))
 
-    # Every daily candidate lists "funding" in requires, so it is present
-    # past the missing check; keep a frame for mypy either way.
+    # Required datasets are present past the missing check; keep frames
+    # for mypy either way.
     funding_df = funding if funding is not None else pd.DataFrame()
+    external_df = external if external is not None else pd.DataFrame()
 
     opens, closes = engine.load_fixture(str(FIXTURE))
     available = [s for s in dict.fromkeys(params.asset_universe) if s in closes.columns]
@@ -484,7 +514,9 @@ def _execute_candidate(
         if weights_cache is not None and cache_key in weights_cache:
             weights, funding_pnl = weights_cache[cache_key]
         else:
-            weights, funding_pnl = _candidate_weights(sleeve, p, closes, funding_df)
+            weights, funding_pnl = _candidate_weights(
+                sleeve, p, closes, funding_df, external_df
+            )
             if weights_cache is not None:
                 weights_cache[cache_key] = (weights, funding_pnl)
 

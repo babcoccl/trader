@@ -6,11 +6,12 @@ backtester and the daily cycle call the exact same function; they are
 re-exported here unchanged.
 """
 
-from typing import Any
+from typing import Any, cast
 
+import numpy as np
 import pandas as pd
 
-from trader.strategy import ensemble, sizing
+from trader.strategy import ensemble, regime, sizing
 from trader.strategy.sleeves import (
     funding_downtrend_weights as funding_downtrend_weights,
 )
@@ -131,6 +132,102 @@ def trend_long_short_fut_weights(
     return (long_w + short_w), funding_cf
 
 
+def coinbase_premium_weights(
+    closes: pd.DataFrame,
+    external: pd.DataFrame,
+    window: int = 3,
+    lookback: int = 30,
+    z_entry: float = 1.0,
+    z_exit: float = 0.0,
+    hold_days: int = 10,
+    max_weight: float = 0.25,
+    max_abs_premium: float = 0.03,
+    regime_filter: str = "all",
+    assets: list[str] | None = None,
+) -> pd.DataFrame:
+    """Hold ``max_weight`` per asset while the Coinbase premium z-score is high.
+
+    Premium = (Coinbase close - local close) / local close, smoothed over
+    ``window`` days and z-scored against a ``lookback``-day rolling mean/std.
+    Premiums beyond ``max_abs_premium`` are masked before smoothing so a
+    de-peg glitch cannot fire a phantom entry. A day with a missing or
+    masked premium can exit a position but never enters one on stale
+    smoothed values. Entry needs the BTC-anchored regime allowed by
+    ``regime_filter``, z >= ``z_entry`` and no cooldown; exits fire on a
+    disallowed regime, z < ``z_exit``, or ``hold_days`` in position — a
+    timeout exit while z is still high starts a cooldown until z resets
+    below ``z_entry``, so the sleeve cannot churn the fee right back on.
+
+    ``weights.loc[D]`` is the target decided at close D using only data
+    <= D; ``engine.run_weights`` applies it at ``open[D+1]``.
+    """
+    if window < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    if lookback < 2:
+        raise ValueError(f"lookback must be >= 2, got {lookback}")
+    if max_abs_premium <= 0:
+        raise ValueError(f"max_abs_premium must be positive, got {max_abs_premium}")
+    if hold_days < 0:
+        raise ValueError(f"hold_days must be >= 0, got {hold_days}")
+    if max_weight <= 0:
+        raise ValueError(f"max_weight must be positive, got {max_weight}")
+    if regime_filter not in ("all", "non_uptrend", "downtrend"):
+        raise ValueError(f"unknown regime_filter {regime_filter!r}")
+
+    symbols = assets or ["BTC", "ETH"]
+    anchor = closes["BTC-USD"] if "BTC-USD" in closes.columns else closes.iloc[:, 0]
+    labels = rules_on(anchor).map(regime.trend)
+    if regime_filter == "all":
+        eligible = pd.Series(True, index=closes.index)
+    elif regime_filter == "non_uptrend":
+        eligible = labels.isin(("mixed", "downtrend"))
+    else:
+        eligible = labels == "downtrend"
+
+    w = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
+    for asset in symbols:
+        col = f"{asset}-USD"
+        ext_col = f"cb_{asset.lower()}_close"
+        if col not in closes.columns or ext_col not in external.columns:
+            continue
+        cb = external[ext_col].astype(float).reindex(closes.index)
+        prem = (cb - closes[col]) / closes[col]
+        prem = prem.where(prem.abs() <= max_abs_premium)
+        sm = prem.rolling(window, min_periods=1).mean()
+        z = (sm - sm.rolling(lookback, min_periods=window).mean()) / sm.rolling(
+            lookback, min_periods=2
+        ).std()
+        z = z.where(prem.notna())
+
+        in_pos = False
+        cooldown = False
+        days_held = 0
+        loc = cast(int, w.columns.get_loc(col))
+        for i, zi in enumerate(z.to_numpy()):
+            finite = bool(np.isfinite(zi))
+            if in_pos:
+                days_held += 1
+                timed_out = False
+                if not eligible.iloc[i] or (finite and zi < z_exit):
+                    in_pos = False
+                    days_held = 0
+                elif hold_days > 0 and days_held >= hold_days:
+                    in_pos = False
+                    days_held = 0
+                    timed_out = True
+                if timed_out and finite and zi >= z_entry:
+                    cooldown = True
+            else:
+                if not finite or zi < z_entry:
+                    cooldown = False
+                if eligible.iloc[i] and not cooldown and finite and zi >= z_entry:
+                    in_pos = True
+                    days_held = 0
+            if in_pos:
+                w.iat[i, loc] = max_weight
+    return w
+
+
 # Preset metadata exposed to the API/UI: default params plus UI bounds.
 # ``requires`` names the extra datasets a preset needs beyond daily OHLCV.
 CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
@@ -194,6 +291,32 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "bar_tf": ["1h", "4h"],
             "entry_atr_mult": [2.0, 3.0],
             "max_hold_hours": [24, 48],
+        },
+    },
+    "coinbase_premium": {
+        "label": "Coinbase premium flow (spot)",
+        "kind": "daily",
+        "requires": ["external_factors"],
+        "defaults": {
+            "window": 3,
+            "lookback": 30,
+            "z_entry": 1.0,
+            "z_exit": 0.0,
+            "hold_days": 10,
+            "max_weight": 0.25,
+            "max_abs_premium": 0.03,
+            "regime_filter": "all",
+            "assets": ["BTC", "ETH"],
+            "rebalance_band": 0.0,
+        },
+        "bounds": {
+            "window": [1, 7],
+            "lookback": [20, 60],
+            "z_entry": [0.0, 3.0],
+            "z_exit": [-2.0, 1.5],
+            "hold_days": [0, 30],
+            "max_weight": [0.05, 0.50],
+            "max_abs_premium": [0.005, 0.10],
         },
     },
     "trend_long_short_fut": {

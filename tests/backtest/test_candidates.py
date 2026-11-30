@@ -142,6 +142,9 @@ def test_each_candidate_preset_runs(sleeve: str) -> None:
     if sleeve == "intraday_flush_mr" and service.load_intraday() is None:
         assert result.compact_summary["data_status"] == "missing"
         return
+    if sleeve == "coinbase_premium" and service.load_factors() is None:
+        assert result.compact_summary["data_status"] == "missing"
+        return
     assert result.compact_summary["data_status"] == "ok"
     assert result.compact_report
     full = result.compact_summary["splits"]["full"]
@@ -155,6 +158,119 @@ def test_each_candidate_preset_runs(sleeve: str) -> None:
         "G5_CADENCE",
         "G6_PLACEBO",
     }
+
+
+def _coinbase_frames(days: int = 400):
+    """Synthetic closes + factors where the premium z-score is stably high.
+
+    ``prem`` ramps gently (0.005 -> ~0.025, under the 3% de-peg mask), so
+    its smoothed value sits ~1.7 std above its trailing mean: z stays at
+    or above ``z_entry`` on every defined day and never drops below
+    ``z_exit``. BTC-USD rises for the first 250 days (uptrend) then falls
+    (downtrend), which exercises the regime gate.
+    """
+    from trader.backtest.sleeves import coinbase_premium_weights
+
+    idx = pd.date_range("2023-01-01", periods=days, freq="D")
+    up = int(days * 0.625)  # 250 of 400: uptrend first, then downtrend
+    btc = np.concatenate(
+        [100 * 1.003 ** np.arange(up), 100 * 1.003**up * 0.995 ** np.arange(days - up)]
+    )
+    closes = pd.DataFrame({"BTC-USD": btc, "ETH-USD": btc * 0.5}, index=idx)
+    prem = 0.005 + np.arange(days) * 0.00005
+    external = pd.DataFrame(
+        {
+            "cb_btc_close": closes["BTC-USD"] * (1 + prem),
+            "cb_eth_close": closes["ETH-USD"] * (1 + prem),
+        },
+        index=idx,
+    )
+    return coinbase_premium_weights, closes, external
+
+
+def test_coinbase_premium_causality() -> None:
+    """Mutating cb_btc_close or BTC-USD at index t leaves earlier weights
+    and all held weights at <= t unchanged."""
+    from trader.backtest.costs import CostModel
+
+    fn, closes, external = _coinbase_frames()
+    base_w = fn(closes, external)
+    t = 300
+    closes_shock = closes.copy()
+    closes_shock.loc[closes_shock.index[t] :, "BTC-USD"] *= 1.5
+    external_shock = external.copy()
+    external_shock.iloc[t:] *= 1.5
+    for closes2, external2 in (
+        (closes_shock, external),
+        (closes, external_shock),
+    ):
+        shocked_w = fn(closes2, external2)
+        np.testing.assert_array_equal(shocked_w.iloc[:t].values, base_w.iloc[:t].values)
+        cost = CostModel(0.0, 0.0, 0.0)
+        kw = {"band": 0.0, "start": "2023-01-01", "end": "2023-12-31"}
+        base = engine.run_weights(closes, closes, base_w, cost, **kw)
+        shocked = engine.run_weights(closes2, closes2, shocked_w, cost, **kw)
+        cut = closes.index[min(t, len(closes) - 1)]
+        np.testing.assert_allclose(
+            shocked.held_weights.loc[:cut].fillna(0).values,
+            base.held_weights.loc[:cut].fillna(0).values,
+        )
+
+
+def test_coinbase_premium_outlier_guard() -> None:
+    """A 10% de-peg spike (> max_abs_premium) is masked: 0.0 that day,
+    and no entry fires off the phantom premium."""
+    fn, closes, _ = _coinbase_frames(120)
+    external = pd.DataFrame(
+        {"cb_btc_close": closes["BTC-USD"] * 1.01}, index=closes.index
+    )
+    external.iloc[60] = closes["BTC-USD"].iloc[60] * 1.10  # de-peg spike
+    w = fn(closes, external, lookback=30, assets=["BTC"])
+    assert w["BTC-USD"].iloc[60] == 0.0
+
+    # Unmasked (limit at 15%), the same spike enters a position.
+    w_unmasked = fn(closes, external, lookback=30, max_abs_premium=0.15, assets=["BTC"])
+    assert w_unmasked["BTC-USD"].iloc[60:].max() == 0.25
+
+
+def test_coinbase_premium_hold_cooldown_and_regime() -> None:
+    """hold_days timeout exits once, cooldown blocks fee-churn re-entry,
+    and regime_filter="non_uptrend" emits 0.0 during uptrends."""
+    from trader.backtest.sleeves import rules_on
+    from trader.strategy import regime
+
+    fn, closes, external = _coinbase_frames()
+    w = fn(closes, external, regime_filter="non_uptrend", hold_days=10)
+
+    labels = rules_on(closes["BTC-USD"]).map(regime.trend)
+    assert labels.isin(("uptrend", "mixed", "downtrend")).all()
+    assert w["BTC-USD"].loc[labels == "uptrend"].max() == 0.0
+
+    # Exactly one 10-day position after the trend breaks, then cooldown
+    # keeps it flat (z never falls back below z_entry).
+    series = w["BTC-USD"]
+    assert (series > 0).sum() == 10
+    first = series.ne(0).idxmax()
+    assert (series.loc[first:].iloc[:10] == 0.25).all()
+    assert series.loc[first:].iloc[10:].max() == 0.0
+
+    # regime_filter="all" enters during the uptrend too; hold_days=0
+    # disables the timeout so the position runs to the end of the data.
+    w_all = fn(closes, external, regime_filter="all", hold_days=0)
+    assert w_all["BTC-USD"].loc[labels == "uptrend"].max() == 0.25
+    series = w_all["BTC-USD"]
+    first = series.ne(0).idxmax()
+    assert (series.loc[first:] == 0.25).all()
+
+
+def test_coinbase_premium_missing_factors(monkeypatch) -> None:
+    monkeypatch.setattr(service, "load_factors", lambda *a: None)
+    result = service.execute_backtest(
+        _params(strategy_sleeve="coinbase_premium", params={})
+    )
+    assert result.compact_summary["data_status"] == "missing"
+    assert result.summary_metrics.total_trades == 0
+    assert "missing" in result.compact_report
 
 
 def test_placebo_pvalue_predictive_vs_noise() -> None:

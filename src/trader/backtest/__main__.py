@@ -112,6 +112,8 @@ def main() -> None:
         service.FUNDING_CSV = Path(args.funding_csv)
     if args.intraday_csv:
         service.INTRADAY_CSV = Path(args.intraday_csv)
+    if args.factors_csv:
+        service.FACTORS_CSV = Path(args.factors_csv)
 
     # Only fall back when the flag was omitted: an explicit empty value
     # must reach BacktestParams' date validation, not become a default.

@@ -396,8 +396,20 @@ def run_board(
                 status = "missing"
             # Availability counts only the scored window: a source whose
             # data all sits past `end` reports insufficient, not ok.
+            # Mask, not .loc slicing: input CSVs may be unordered.
             elif (
-                int(fvals.loc[pd.Timestamp(start or IS_START) : end].notna().sum())
+                int(
+                    fvals.loc[
+                        (fvals.index >= pd.Timestamp(start or IS_START))
+                        & (
+                            fvals.index <= pd.Timestamp(end)
+                            if end is not None
+                            else True
+                        )
+                    ]
+                    .notna()
+                    .sum()
+                )
                 < MIN_OBS
             ):
                 status = "insufficient"

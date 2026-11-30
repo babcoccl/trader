@@ -504,6 +504,27 @@ def _execute_candidate(
     if missing:
         return _missing_data_result(params, "; ".join(missing))
 
+    # A premium run whose requested assets have no Coinbase closes would
+    # silently hold cash through every mixed regime: report missing data
+    # instead of a false success.
+    if (
+        sleeve == "coinbase_premium"
+        or (sleeve == "regime_composite" and p.get("mixed_mode") == "premium")
+    ) and external is not None:
+        pa = p["assets"] if sleeve == "coinbase_premium" else p.get("premium_assets")
+        bases = (
+            [a.strip() for a in pa.split(",") if a.strip()]
+            if isinstance(pa, str)
+            else pa or [u.split("-")[0] for u in params.asset_universe]
+        )
+        if bases and not any(
+            f"cb_{b.lower()}_close" in external.columns for b in bases
+        ):
+            return _missing_data_result(
+                params,
+                f"external_factors ({FACTORS_CSV}) has no Coinbase closes for {bases}",
+            )
+
     # Required datasets are present past the missing check; keep frames
     # for mypy either way.
     funding_df = funding if funding is not None else pd.DataFrame()

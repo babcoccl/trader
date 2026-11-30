@@ -423,7 +423,13 @@ def _candidate_weights(
                 max_weight=float(p["max_weight"]),
                 max_abs_premium=float(p["max_abs_premium"]),
                 regime_filter=str(p["regime_filter"]),
-                assets=list(p["assets"]),
+                # The UI sends overrides as raw text: a "BTC,ETH" or
+                # "ETH" string must split into symbols, not characters.
+                assets=(
+                    [a.strip() for a in p["assets"].split(",") if a.strip()]
+                    if isinstance(p["assets"], str)
+                    else list(p["assets"])
+                ),
             ),
             None,
         )

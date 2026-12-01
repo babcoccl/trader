@@ -936,12 +936,24 @@ def _compact(
                 )
         elif opens is None:
             # Intraday: same-day round trips never appear in midnight
-            # weights, so attribute realized net PnL per symbol instead.
+            # weights, so attribute trade cashflows plus the terminal
+            # mark-to-market of any still-open position instead.
+            final_eq = float(equity.iloc[-1])
             for s in sorted({t["symbol"] for t in result.trades}):
-                net = sum(
-                    t["pnl"] - t["fee"] for t in result.trades if t["symbol"] == s
+                final_mv = (
+                    float(result.weights.iloc[-1][s]) * final_eq
+                    if not result.weights.empty and s in result.weights.columns
+                    else 0.0
                 )
-                asset_contrib[s.split("-")[0]] = round(float(net) / tot, 6)
+                cashflow = sum(
+                    (t["size"] * t["price"] - t["fee"])
+                    if t["side"] == "SELL"
+                    else -(t["size"] * t["price"] + t["fee"])
+                    for t in result.trades
+                    if t["symbol"] == s
+                )
+                net = final_mv + cashflow
+                asset_contrib[s.split("-")[0]] = round(net / tot, 6)
 
     gates = {
         "G1_OOS_SHARPE": (

@@ -179,7 +179,7 @@ def test_intraday_asset_contrib_same_day_trade() -> None:
                 "date": pd.Timestamp("2024-01-02 04:00"),
                 "symbol": "BTC-USD",
                 "side": "BUY",
-                "size": 1.0,
+                "size": 0.01,
                 "price": 100.0,
                 "pnl": 0.0,
                 "fee": 0.0005,
@@ -188,7 +188,7 @@ def test_intraday_asset_contrib_same_day_trade() -> None:
                 "date": pd.Timestamp("2024-01-02 12:00"),
                 "symbol": "BTC-USD",
                 "side": "SELL",
-                "size": 1.0,
+                "size": 0.01,
                 "price": 101.0,
                 "pnl": 0.01,
                 "fee": 0.0005,
@@ -208,6 +208,46 @@ def test_intraday_asset_contrib_same_day_trade() -> None:
     # Net PnL 0.009 on a 2% total return -> 45% attribution; the trade is
     # flat at every midnight weight so the daily formula would give 0.
     assert compact["asset_contrib"] == {"BTC": pytest.approx(0.45)}
+
+
+def test_intraday_asset_contrib_open_position() -> None:
+    """A profitable position still open at the end attributes positive."""
+    idx = pd.date_range("2024-01-01", periods=48, freq="h")
+    equity = pd.Series(1.0, index=idx)
+    equity.iloc[-1] = 1.02
+    weights = pd.DataFrame(0.0, index=idx, columns=["BTC-USD", "ETH-USD"])
+    weights.loc[idx[-1], "BTC-USD"] = 0.99  # still holding ~99% of equity
+    res = engine.BacktestResult(
+        equity=equity,
+        weights=weights,
+        turnover=pd.Series(0.0, index=idx),
+        exposure=weights["BTC-USD"],
+        trades=[
+            {
+                "date": pd.Timestamp("2024-01-02 04:00"),
+                "symbol": "BTC-USD",
+                "side": "BUY",
+                "size": 0.01,
+                "price": 100.0,
+                "pnl": 0.0,
+                "fee": 0.0005,
+            },
+        ],
+    )
+    _, dcloses = engine.load_fixture(str(service.FIXTURE))
+    compact = service._compact(
+        _params(strategy_sleeve="intraday_flush_mr", params={}),
+        res,
+        opens=None,
+        closes=dcloses[["BTC-USD", "ETH-USD"]].dropna(),
+        combined=None,
+        tier="adv2_spot",
+        data_status="ok",
+    )
+    # final_mv 0.99*1.02 - cost 1.0005 = +0.0093 -> positive attribution;
+    # the realized-PnL-only formula reported -0.025 for the same book.
+    assert compact["asset_contrib"]["BTC"] == pytest.approx(0.465)
+    assert compact["asset_contrib"]["BTC"] > 0
 
 
 def test_combine_core_reuses_cache_and_propagates_errors(

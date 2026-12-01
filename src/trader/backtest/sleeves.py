@@ -416,6 +416,7 @@ def session_flow_signal(
                 flow.rolling(5, min_periods=1).sum()
                 / flow.rolling(30, min_periods=5).std()
             )
+        z = z.reindex(closes.index)
         sig = pd.Series(0.0, index=closes.index)
         sig[z >= z_threshold] = 1.0
         if allow_short:

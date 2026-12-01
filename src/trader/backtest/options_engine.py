@@ -284,6 +284,9 @@ def run_defined_risk_options(
                 cycle_returns[pos.entry_date] = realized_pnl / pos.entry_equity
                 turnover[t] += pos.units * pos.width / max(cash, 1e-9)
                 pos = None
+                # equity is now exactly cash; keep nav current so a same-bar
+                # re-entry is sized on post-loss equity, not yesterday's nav
+                nav = cash
 
         if (
             pos is None
@@ -331,6 +334,9 @@ def run_defined_risk_options(
                         entry_fee=entry_fee,
                         entry_equity=nav,
                         iv_entry=dvol_in,
+                        # liability exists from entry: nav_equity counts the
+                        # received premium against the debit to close
+                        close_debit_per_unit=credit_per_unit,
                     )
                     entry_mask[t] = True
                     turnover[t] += units * width / nav

@@ -7,7 +7,7 @@ trading band, with ``taker_fee + slippage`` charged on traded notional.
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 import pandas as pd
@@ -57,6 +57,9 @@ class TradeFill(TypedDict):
     price: float
     pnl: float
     fee: float
+    # True on fills that close a position; absent on legacy callers, where
+    # the service falls back to ``side == "SELL" or pnl != 0``.
+    closing: NotRequired[bool]
 
 
 @dataclass
@@ -525,6 +528,7 @@ def run_intraday_flush_perp(
                 price=price,
                 pnl=(price - pos["basis"]) * pos["units"] * side,
                 fee=fee,
+                closing=True,
             )
         )
         del positions[s]
@@ -576,14 +580,16 @@ def run_intraday_flush_perp(
             bar = bars[s].loc[ts]
             long_limit = prev[s]["close"] - entry_atr_mult * atr_prev
             short_limit = prev[s]["close"] + entry_atr_mult * atr_prev
-            long_touched = bool(bar["low"] <= long_limit * (1 - tt))
-            short_touched = bool(bar["high"] >= short_limit * (1 + tt))
+            # A disabled or vetoed order never rests: only eligible orders
+            # can touch, so a disabled short cannot block a long fill.
+            long_eligible = ret_24h >= crash_veto_24h
+            short_eligible = allow_short and ret_24h <= pump_veto_24h
+            long_touched = long_eligible and bool(bar["low"] <= long_limit * (1 - tt))
+            short_touched = short_eligible and bool(
+                bar["high"] >= short_limit * (1 + tt)
+            )
             if long_touched and short_touched:
                 continue
-            if long_touched and ret_24h < crash_veto_24h:
-                long_touched = False
-            if short_touched and (not allow_short or ret_24h > pump_veto_24h):
-                short_touched = False
             if not (long_touched or short_touched):
                 continue
             side = 1.0 if long_touched else -1.0
@@ -614,6 +620,7 @@ def run_intraday_flush_perp(
                     price=limit,
                     pnl=0.0,
                     fee=fee,
+                    closing=False,
                 )
             )
             turnover[ts] += notional

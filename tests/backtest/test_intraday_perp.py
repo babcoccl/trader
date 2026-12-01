@@ -151,3 +151,61 @@ def test_end_to_end() -> None:
         "G6_PLACEBO",
     }
     assert "combined_core" in c
+
+
+def test_winning_short_counts_in_stats() -> None:
+    """A winning short cover scores win_rate and avg_trade_bps, not 0."""
+    frame = _flat_bars(200, close=100.0)
+    idx = frame.index
+    entry_i = 30
+    atr = 0.002 * 100.0
+    short_limit = 100.0 + 1.0 * atr
+    frame.loc[idx[entry_i], "high"] = short_limit + 0.5 * atr
+    frame.loc[idx[entry_i + 1], "low"] = 100.0
+    frame.loc[idx[entry_i + 1], "high"] = 100.05
+    frame.loc[idx[entry_i + 1], "close"] = 100.0
+
+    res = _run({"BTC-USD": frame})
+    stats = service._split_stats(res, 1.0, None, None)
+    assert stats["win_rate"] == 1.0
+    assert stats["avg_trade_bps"] > 0
+
+
+def test_allow_short_string_false() -> None:
+    """The UI sends "false" as a string; it must disable shorts."""
+    if service.load_intraday() is None or service.load_funding() is None:
+        pytest.skip("intraday/funding CSVs absent")
+    result = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_flush_perp",
+            asset_universe=["BTC-USD"],
+            start_date="2021-01-01",
+            end_date="2024-12-31",
+            include_series=True,
+            params={"allow_short": "false"},
+        )
+    )
+    # Short entries are the only SELL fills that open a position (pnl 0).
+    short_entries = [t for t in result.trade_log if t.side == "SELL" and t.pnl == 0]
+    assert short_entries == []
+
+
+def test_dual_touch_fills_long_when_short_disabled() -> None:
+    """A disabled short order cannot block the long on a dual-touch bar."""
+    frame = _flat_bars(120, close=100.0)
+    idx = frame.index
+    entry_i = 30
+    atr = 0.002 * 100.0
+    # Wide bar: crosses both the long limit (99.8) and the short limit
+    # (100.2), plus the long stop (99.6).
+    frame.loc[idx[entry_i], "low"] = 100.0 - 3 * atr
+    frame.loc[idx[entry_i], "high"] = 100.0 + 3 * atr
+
+    res = _run({"BTC-USD": frame}, allow_short=False)
+    entries = [t for t in res.trades if not t["closing"]]
+    assert len(entries) == 1
+    assert entries[0]["side"] == "BUY"
+
+    # Same bar with shorts enabled: both eligible orders touch, skip.
+    res_both = _run({"BTC-USD": frame})
+    assert [t for t in res_both.trades if t["date"] == idx[entry_i]] == []

@@ -245,7 +245,7 @@ def execute_backtest(
 
     # Booster summary rows (size 0) count toward fees but are not alpha
     # sells, so they stay out of the win-rate denominator.
-    sells = [t for t in result.trades if t["side"] == "SELL" and t["size"] > 0]
+    sells = _closing_fills(result.trades)
     wins = sum(1 for t in sells if t["pnl"] > 0)
 
     trades = [
@@ -673,7 +673,7 @@ def _execute_candidate(
                 bars,
                 cost,
                 funding,
-                allow_short=bool(p["allow_short"]),
+                allow_short=_as_bool(p["allow_short"]),
                 atr_period=int(p["atr_period"]),
                 entry_atr_mult=float(p["entry_atr_mult"]),
                 target_atr_mult=float(p["target_atr_mult"]),
@@ -768,6 +768,29 @@ def _execute_candidate(
     )
 
 
+def _closing_fills(trades: list[engine.TradeFill]) -> list[engine.TradeFill]:
+    """Fills that close a position, for win-rate and avg-bps stats.
+
+    Perp short covers are BUYs, so a ``side == "SELL"`` filter drops
+    them and counts the short's entry instead. Fills carrying an
+    explicit ``closing`` flag use it; legacy fills without the flag keep
+    the old behavior plus any fill that realized P&L.
+    """
+    return [
+        t
+        for t in trades
+        if t["size"] > 0
+        and (t["closing"] if "closing" in t else t["side"] == "SELL" or t["pnl"] != 0.0)
+    ]
+
+
+def _as_bool(value: Any) -> bool:
+    """Parse a preset param: the UI sends booleans as strings."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _missing_data_result(params: BacktestParams, message: str) -> BacktestResult:
     compact = {
         "strategy": params.strategy_sleeve,
@@ -830,7 +853,7 @@ def _split_stats(
         if (start is None or t["date"] >= pd.Timestamp(start))
         and (end is None or t["date"] <= pd.Timestamp(end))
     ]
-    sells = [t for t in trades if t["side"] == "SELL" and t["size"] > 0]
+    sells = _closing_fills(trades)
     wins = sum(1 for t in sells if t["pnl"] > 0)
     bps = [
         t["pnl"] / (t["size"] * t["price"]) * 10_000
@@ -1358,7 +1381,7 @@ def _wrap_result(
         if params.include_series
         else []
     )
-    sells = [t for t in result.trades if t["side"] == "SELL" and t["size"] > 0]
+    sells = _closing_fills(result.trades)
     wins = sum(1 for t in sells if t["pnl"] > 0)
     trades = (
         [

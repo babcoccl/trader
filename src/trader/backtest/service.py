@@ -982,14 +982,16 @@ def _compact(
         # against close-to-close daily returns on the OOS window.
         daily_w = result.weights.resample("1D").mean()
         oos_daily_idx = daily_w.index[daily_w.index >= pd.Timestamp("2022-01-01")]
-        if len(oos_daily_idx) > 30:
-            daily_w = daily_w.reindex(oos_daily_idx).fillna(0.0)
-            # The intraday book can hold symbols the requested daily-closes
-            # subset lacks (single-asset runs): missing returns read as 0.
+        # The intraday book can hold symbols the requested daily-closes
+        # subset lacks (single-asset runs): score only positions we have
+        # prices for rather than crediting uncovered ones a zero return.
+        shared = [c for c in daily_w.columns if c in closes.columns]
+        if len(oos_daily_idx) > 30 and shared:
+            daily_w = (
+                daily_w[shared].reindex(oos_daily_idx).fillna(0.0)
+            )
             oos_rets = (
-                closes.reindex(columns=daily_w.columns)
-                .pct_change()
-                .reindex(oos_daily_idx)
+                closes[shared].pct_change().reindex(oos_daily_idx)
             )
             placebo_p = placebo_pvalue(oos_rets, daily_w)
             gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"

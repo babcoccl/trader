@@ -1535,7 +1535,8 @@ def _combine_core(
     # spans the weekend; sampling the daily core on the same dates keeps those
     # weekend gains and losses in the blend instead of dropping them.
     core_marks = core_eq.reindex(cand.index, method="ffill")
-    valid_marks = cand.index[core_marks.notna().to_numpy()]
+    covered = cand.index <= core_eq.index[-1]
+    valid_marks = cand.index[core_marks.notna().to_numpy() & covered]
     idx = valid_marks[valid_marks >= pd.Timestamp(oos_start)]
     if len(idx) < 2:
         return None

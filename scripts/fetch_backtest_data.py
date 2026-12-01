@@ -92,17 +92,20 @@ def main() -> int:
     parser.add_argument(
         "--factors", action="store_true", help="write factors_daily.csv"
     )
+    parser.add_argument("--vol", action="store_true", help="write vol_index_daily.csv")
     parser.add_argument(
         "--etf-csv", help="manual ETF flow CSV merged into --factors output"
     )
     args = parser.parse_args()
+    if args.vol:
+        write_vol_index()
     if args.funding:
         write_funding()
     if args.intraday:
         write_intraday()
     if args.factors:
         write_factors(Path(args.etf_csv) if args.etf_csv else None)
-    if (args.funding or args.intraday or args.factors) and not args.daily:
+    if (args.vol or args.funding or args.intraday or args.factors) and not args.daily:
         return 0
     data = {sym: fetch_daily(pair) for pair, sym in PAIRS.items()}
     dates = sorted({d for rows in data.values() for d in rows})
@@ -236,6 +239,76 @@ def write_intraday() -> None:
                 row += list(ohlc) if ohlc else ["", "", "", ""]
             w.writerow(row)
     print(f"wrote {INTRADAY_OUT} ({len(stamps)} hours)")
+
+
+DVOL_API = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+DVOL_CURRENCIES: dict[str, str] = {"BTC": "BTC-USD", "ETH": "ETH-USD"}
+VOL_START = datetime(2021, 3, 24, tzinfo=UTC)
+VOL_CHUNK_MS = 180 * 86_400_000
+VOL_OUT = OUT.parent / "vol_index_daily.csv"
+
+
+def fetch_dvol(
+    currency: str, clock: Clock | None = None
+) -> dict[str, tuple[float, float, float, float]]:
+    """{YYYY-MM-DD: (open, high, low, close)} decimal annualized DVOL."""
+    rows: dict[str, tuple[float, float, float, float]] = {}
+    clock = clock or SystemClock()
+    start_ms = int(VOL_START.timestamp() * 1000)
+    today_ms = int(
+        clock.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        * 1000
+    )
+    while start_ms < today_ms:
+        payload = _get(
+            f"{DVOL_API}?currency={currency}"
+            f"&start_timestamp={start_ms}"
+            f"&end_timestamp={min(start_ms + VOL_CHUNK_MS, today_ms - 1)}"
+            "&resolution=86400"
+        )
+        data = payload["result"]["data"]
+        if not data:
+            break
+        next_start = int(data[-1][0]) + MS_DAY
+        for row in data:
+            ts = int(row[0])
+            if ts >= today_ms:  # still-open day
+                continue
+            day = datetime.fromtimestamp(ts / 1000, tz=UTC).strftime("%Y-%m-%d")
+            rows[day] = (
+                float(row[1]) / 100.0,
+                float(row[2]) / 100.0,
+                float(row[3]) / 100.0,
+                float(row[4]) / 100.0,
+            )
+        start_ms = next_start
+        if next_start >= today_ms:
+            break
+        time.sleep(0.2)
+    return rows
+
+
+def write_vol_index(clock: Clock | None = None) -> None:
+    data = {sym: fetch_dvol(cur, clock) for cur, sym in DVOL_CURRENCIES.items()}
+    dates = sorted({d for rows in data.values() for d in rows})
+    fields = ["date"]
+    for sym in DVOL_CURRENCIES.values():
+        fields += [
+            f"{sym}_dvol_open",
+            f"{sym}_dvol_high",
+            f"{sym}_dvol_low",
+            f"{sym}_dvol_close",
+        ]
+    with VOL_OUT.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(fields)
+        for day in dates:
+            row = [day]
+            for sym in DVOL_CURRENCIES.values():
+                ohlc = data[sym].get(day)
+                row += list(ohlc) if ohlc else ["", "", "", ""]
+            w.writerow(row)
+    print(f"wrote {VOL_OUT} ({len(dates)} days)")
 
 
 FACTORS_OUT = OUT.parent / "factors_daily.csv"

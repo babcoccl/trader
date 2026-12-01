@@ -83,6 +83,28 @@ STUDY_040 = CostModel(maker_fee=0.004, taker_fee=0.004, slippage=0.0005)
 COINBASE_TIER_1 = CostModel(maker_fee=0.0040, taker_fee=0.0060, slippage=0.0001)
 COINBASE_TIER_2 = CostModel(maker_fee=0.0025, taker_fee=0.0040, slippage=0.0001)
 
+
+@dataclass(frozen=True)
+class OptionsCostModel:
+    """Per-leg option entry/exit cost, in the same units as ``mid``/``spot``.
+
+    Cost per leg = max(mid * spread_pct, spot * min_half_spread_pct_spot)
+    * spread_multiplier + spot * commission_pct_spot.
+    """
+
+    spread_pct: float = 0.06
+    min_half_spread_pct_spot: float = 0.0005
+    commission_pct_spot: float = 0.0001
+    spread_multiplier: float = 1.0
+
+    def leg_cost(self, mid: float, spot: float) -> float:
+        return (
+            max(max(mid, 0.0) * self.spread_pct, spot * self.min_half_spread_pct_spot)
+            * self.spread_multiplier
+            + spot * self.commission_pct_spot
+        )
+
+
 PRESETS: dict[str, CostModel] = {
     "bitstamp": BITSTAMP,
     "study_040": STUDY_040,

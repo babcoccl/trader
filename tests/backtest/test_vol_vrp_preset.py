@@ -112,6 +112,67 @@ def test_vol_vrp_spread_stress_not_better(vol_vrp_result: SimpleNamespace) -> No
     )
 
 
+def test_options_placebo_spacing_counts_next_weekday_cycle() -> None:
+    idx = pd.bdate_range("2024-01-01", periods=10)
+    cycles = pd.Series(0.01, index=idx)
+    cycles.iloc[5] = 0.02
+    mask = pd.Series(False, index=idx)
+    mask.iloc[[0, 5]] = True
+    assert service._cycle_mask_score(cycles, mask, 7) > 0.0
+
+
+def test_flat_split_has_finite_zero_sharpe() -> None:
+    idx = pd.bdate_range("2024-01-01", periods=20)
+    flat = pd.Series(1.0, index=idx)
+    result = engine.BacktestResult(
+        equity=flat,
+        weights=pd.DataFrame(index=idx),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+    )
+    stats = service._split_stats(result, 1.0, None, None)
+    assert stats["sharpe"] == 0.0
+    assert np.isfinite(stats["sharpe"])
+
+
+def test_core_blend_keeps_weekend_core_return(monkeypatch: pytest.MonkeyPatch) -> None:
+    mark_days = pd.DatetimeIndex(["2024-01-05", "2024-01-08"])
+    daily = pd.date_range("2024-01-05", "2024-01-08")
+    closes = pd.DataFrame(
+        {"BTC-USD": [100.0, 120.0, 120.0, 120.0], "ETH-USD": 1.0}, index=daily
+    )
+    opens = closes.copy()
+    monkeypatch.setattr(service.engine, "load_fixture", lambda path: (opens, closes))
+    monkeypatch.setattr(
+        service, "_candidate_weights", lambda *args: (pd.DataFrame(), None)
+    )
+    core_eq = pd.Series([1.0, 1.2, 1.2, 1.2], index=daily)
+
+    def fake_run_weights(*args: object, **kwargs: object) -> engine.BacktestResult:
+        zero = pd.Series(0.0, index=daily)
+        return engine.BacktestResult(
+            equity=core_eq,
+            weights=pd.DataFrame({"BTC-USD": zero, "ETH-USD": zero}, index=daily),
+            turnover=zero,
+            exposure=zero,
+            gross_exposure=zero,
+        )
+
+    monkeypatch.setattr(service.engine, "run_weights", fake_run_weights)
+    candidate_eq = pd.Series(1.0, index=mark_days)
+    candidate = engine.BacktestResult(
+        equity=candidate_eq,
+        weights=pd.DataFrame({"BTC-USD": pd.Series(0.0, index=mark_days)}),
+        turnover=pd.Series(0.0, index=mark_days),
+        exposure=pd.Series(0.0, index=mark_days),
+    )
+    out = service._combine_core(
+        BacktestParams(combine_core=True), candidate, oos_start="2024-01-01"
+    )
+    assert out is not None
+    assert out["oos_cagr"] > 0.0
+
+
 def test_options_gate_placebo_crash_skip_and_random_mask() -> None:
     idx = pd.bdate_range("2024-01-01", periods=160)
     rng = np.random.default_rng(3)

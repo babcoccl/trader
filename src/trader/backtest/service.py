@@ -284,6 +284,7 @@ def execute_backtest(
 DATA_DIR = Path(__file__).resolve().parent / "data"
 FUNDING_CSV = DATA_DIR / "funding_daily.csv"
 INTRADAY_CSV = DATA_DIR / "btc_eth_intraday_1h.csv"
+ALT_INTRADAY_CSV = DATA_DIR / "cfm_alt_intraday_1h.csv"
 FACTORS_CSV = DATA_DIR / "factors_daily.csv"
 VOL_INDEX_CSV = DATA_DIR / "vol_index_daily.csv"
 
@@ -316,17 +317,28 @@ def load_vol_index(path: Path = VOL_INDEX_CSV) -> pd.DataFrame | None:
     return pd.read_csv(path, parse_dates=["date"]).set_index("date")
 
 
-def load_intraday(path: Path = INTRADAY_CSV) -> dict[str, pd.DataFrame] | None:
-    """1h OHLC bars per symbol from ``timestamp, <SYM>_{open,high,low,close}``."""
-    if not path.exists():
-        return None
-    d = pd.read_csv(path, parse_dates=["timestamp"]).set_index("timestamp")
+def _read_intraday_csv(csv_path: Path) -> dict[str, pd.DataFrame]:
+    d = pd.read_csv(csv_path, parse_dates=["timestamp"]).set_index("timestamp")
     symbols = [c[: -len("_open")] for c in d.columns if c.endswith("_open")]
     out: dict[str, pd.DataFrame] = {}
     for s in symbols:
         f = d[[f"{s}_{f}" for f in ("open", "high", "low", "close")]]
         f.columns = ["open", "high", "low", "close"]
         out[s] = f.dropna()
+    return out
+
+
+def load_intraday(path: Path = INTRADAY_CSV) -> dict[str, pd.DataFrame] | None:
+    """1h OHLC bars per symbol from ``timestamp, <SYM>_{open,high,low,close}``."""
+    if not path.exists():
+        if path == INTRADAY_CSV and ALT_INTRADAY_CSV.exists():
+            return _read_intraday_csv(ALT_INTRADAY_CSV)
+        return None
+    out = _read_intraday_csv(path)
+    if path == INTRADAY_CSV and ALT_INTRADAY_CSV.exists():
+        for sym, frame in _read_intraday_csv(ALT_INTRADAY_CSV).items():
+            if sym not in out:
+                out[sym] = frame
     return out
 
 
@@ -337,6 +349,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("daily", FIXTURE),
         ("funding", FUNDING_CSV),
         ("intraday", INTRADAY_CSV),
+        ("intraday_alts", ALT_INTRADAY_CSV),
         ("external_factors", FACTORS_CSV),
         ("vol_index", VOL_INDEX_CSV),
     ):
@@ -1006,10 +1019,15 @@ def _execute_candidate(
             if sleeve == "intraday_session_flow"
             else _resample(intraday or {}, str(p["bar_tf"]))
         )
+        allowed = (
+            {"BTC-USD", "ETH-USD"}
+            if sleeve == "intraday_flush_mr"
+            else set(params.asset_universe)
+        )
         bars = {
             s: f.loc[params.start_date : params.end_date]
             for s, f in raw.items()
-            if s in [f"{a}-USD" for a in ("BTC", "ETH")]
+            if s in allowed
         }
         bars = {s: f for s, f in bars.items() if not f.empty}
         if not bars:

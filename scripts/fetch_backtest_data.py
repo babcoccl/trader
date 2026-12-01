@@ -90,6 +90,11 @@ def main() -> int:
         "--intraday", action="store_true", help="write btc_eth_intraday_1h.csv"
     )
     parser.add_argument(
+        "--intraday-alts",
+        action="store_true",
+        help="write cfm_alt_intraday_1h.csv",
+    )
+    parser.add_argument(
         "--factors", action="store_true", help="write factors_daily.csv"
     )
     parser.add_argument("--vol", action="store_true", help="write vol_index_daily.csv")
@@ -103,9 +108,13 @@ def main() -> int:
         write_funding()
     if args.intraday:
         write_intraday()
+    if args.intraday_alts:
+        write_intraday_alts()
     if args.factors:
         write_factors(Path(args.etf_csv) if args.etf_csv else None)
-    if (args.vol or args.funding or args.intraday or args.factors) and not args.daily:
+    if (
+        args.vol or args.funding or args.intraday or args.intraday_alts or args.factors
+    ) and not args.daily:
         return 0
     data = {sym: fetch_daily(pair) for pair, sym in PAIRS.items()}
     dates = sorted({d for rows in data.values() for d in rows})
@@ -134,7 +143,9 @@ FUNDING_INSTRUMENTS = {"BTC-PERPETUAL": "BTC-USD", "ETH-PERPETUAL": "ETH-USD"}
 FUNDING_CHUNK_MS = 30 * 86_400_000
 FUNDING_OUT = OUT.parent / "funding_daily.csv"
 INTRADAY_OUT = OUT.parent / "btc_eth_intraday_1h.csv"
+ALT_INTRADAY_OUT = OUT.parent / "cfm_alt_intraday_1h.csv"
 FUNDING_PAIRS = {"BTCUSDT": "BTC-USD", "ETHUSDT": "ETH-USD"}
+ALT_INTRADAY_PAIRS = {"SOLUSDT": "SOL-USD", "XRPUSDT": "XRP-USD"}
 INTRADAY_START = datetime(2020, 1, 1, tzinfo=UTC)
 MS_HOUR = 3_600_000
 
@@ -223,22 +234,34 @@ def write_funding() -> None:
     print(f"wrote {FUNDING_OUT} ({len(dates)} days)")
 
 
-def write_intraday() -> None:
-    data = {sym: fetch_intraday(pair) for pair, sym in FUNDING_PAIRS.items()}
+def _write_intraday_csv(
+    pairs: dict[str, str], out_path: Path, clock: Clock | None = None
+) -> None:
+    data = {sym: fetch_intraday(pair, clock=clock) for pair, sym in pairs.items()}
     stamps = sorted({t for rows in data.values() for t in rows})
-    with INTRADAY_OUT.open("w", newline="") as f:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", newline="") as f:
         w = csv.writer(f)
         fields = ["timestamp"]
-        for sym in FUNDING_PAIRS.values():
+        for sym in pairs.values():
             fields += [f"{sym}_open", f"{sym}_high", f"{sym}_low", f"{sym}_close"]
         w.writerow(fields)
         for ts in stamps:
             row = [ts]
-            for sym in FUNDING_PAIRS.values():
+            for sym in pairs.values():
                 ohlc = data[sym].get(ts)
                 row += list(ohlc) if ohlc else ["", "", "", ""]
             w.writerow(row)
-    print(f"wrote {INTRADAY_OUT} ({len(stamps)} hours)")
+    print(f"wrote {out_path} ({len(stamps)} hours)")
+
+
+def write_intraday() -> None:
+    _write_intraday_csv(FUNDING_PAIRS, INTRADAY_OUT)
+
+
+def write_intraday_alts(clock: Clock | None = None) -> None:
+    """Write closed 1h OHLC bars for CFM alt pairs (SOL-USD, XRP-USD)."""
+    _write_intraday_csv(ALT_INTRADAY_PAIRS, ALT_INTRADAY_OUT, clock=clock)
 
 
 DVOL_API = "https://www.deribit.com/api/v2/public/get_volatility_index_data"

@@ -31,7 +31,19 @@ from trader.backtest.options_pricing import (
     strike_iv,
 )
 
-Structure = Literal["iron_condor", "put_credit", "call_credit"]
+Structure = Literal[
+    "iron_condor",
+    "put_credit",
+    "call_credit",
+    "call_debit",
+    "put_debit",
+    "long_strangle",
+]
+
+
+def is_debit_structure(structure: Structure) -> bool:
+    """True for long-premium structures where max loss is debit + entry fee."""
+    return structure in ("call_debit", "put_debit", "long_strangle")
 
 
 @dataclass
@@ -106,6 +118,11 @@ def _structure_legs(
     surface: SkewSurface,
 ) -> list[_Leg]:
     legs: list[_Leg] = []
+    if structure in ("call_debit", "put_debit") and short_delta <= wing_delta:
+        raise ValueError(
+            f"debit vertical requires short_delta > wing_delta, "
+            f"got {short_delta=} {wing_delta=}"
+        )
     if structure in ("iron_condor", "put_credit"):
         legs.append(
             _Leg(
@@ -134,6 +151,51 @@ def _structure_legs(
                 "call",
                 False,
                 strike_for_delta(spot, t_years, dvol, wing_delta, "call", surface),
+            )
+        )
+    if structure == "call_debit":
+        legs.append(
+            _Leg(
+                "call",
+                False,
+                strike_for_delta(spot, t_years, dvol, short_delta, "call", surface),
+            )
+        )
+        legs.append(
+            _Leg(
+                "call",
+                True,
+                strike_for_delta(spot, t_years, dvol, wing_delta, "call", surface),
+            )
+        )
+    if structure == "put_debit":
+        legs.append(
+            _Leg(
+                "put",
+                False,
+                strike_for_delta(spot, t_years, dvol, short_delta, "put", surface),
+            )
+        )
+        legs.append(
+            _Leg(
+                "put",
+                True,
+                strike_for_delta(spot, t_years, dvol, wing_delta, "put", surface),
+            )
+        )
+    if structure == "long_strangle":
+        legs.append(
+            _Leg(
+                "put",
+                False,
+                strike_for_delta(spot, t_years, dvol, short_delta, "put", surface),
+            )
+        )
+        legs.append(
+            _Leg(
+                "call",
+                False,
+                strike_for_delta(spot, t_years, dvol, short_delta, "call", surface),
             )
         )
     return legs
@@ -252,10 +314,21 @@ def run_defined_risk_options(
                 if rem_days <= 2 and deep_short:
                     reason = "early_assign"
                     exit_cost_per_unit = full_exit_cost
-                elif (
-                    take_profit_pct > 0.0
-                    and pos.credit_per_unit - pos.close_debit_per_unit - full_exit_cost
-                    >= take_profit_pct * pos.credit_per_unit
+                elif take_profit_pct > 0.0 and (
+                    (
+                        pos.credit_per_unit > 0.0
+                        and pos.credit_per_unit
+                        - pos.close_debit_per_unit
+                        - full_exit_cost
+                        >= take_profit_pct * pos.credit_per_unit
+                    )
+                    or (
+                        pos.credit_per_unit < 0.0
+                        and (-pos.close_debit_per_unit)
+                        - (-pos.credit_per_unit)
+                        - full_exit_cost
+                        >= take_profit_pct * (-pos.credit_per_unit)
+                    )
                 ):
                     reason = "take_profit"
                     exit_cost_per_unit = full_exit_cost
@@ -313,15 +386,32 @@ def run_defined_risk_options(
                 ]
                 credit_per_unit = _close_debit(legs, mids)
                 entry_cost_per_unit = sum(cost.leg_cost(m, spot) for m in mids)
-                if credit_per_unit > entry_cost_per_unit:
-                    width = _width(legs)
-                    max_loss_per_unit = max(
-                        width - (credit_per_unit - entry_cost_per_unit), 1e-9
-                    )
-                    units = min(
-                        (max_loss_pct * nav) / max_loss_per_unit,
-                        nav / max(width, 1e-9),
-                    )
+                is_debit = is_debit_structure(structure)
+                debit_per_unit = -credit_per_unit
+                eligible = (
+                    debit_per_unit > 0.0
+                    if is_debit
+                    else credit_per_unit > entry_cost_per_unit
+                )
+                if eligible:
+                    if is_debit:
+                        width = debit_per_unit
+                        max_loss_per_unit = max(
+                            debit_per_unit + entry_cost_per_unit, 1e-9
+                        )
+                        units = min(
+                            (max_loss_pct * nav) / max_loss_per_unit,
+                            nav / max_loss_per_unit,
+                        )
+                    else:
+                        width = _width(legs)
+                        max_loss_per_unit = max(
+                            width - (credit_per_unit - entry_cost_per_unit), 1e-9
+                        )
+                        units = min(
+                            (max_loss_pct * nav) / max_loss_per_unit,
+                            nav / max(width, 1e-9),
+                        )
                     entry_fee = units * entry_cost_per_unit
                     cash += units * credit_per_unit - entry_fee
                     pos = _Position(

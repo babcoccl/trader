@@ -25,6 +25,9 @@ class SkewSurface:
     max_iv: float = 3.00
 
 
+DEFAULT_SURFACE = SkewSurface()
+
+
 def norm_cdf(x: float) -> float:
     """Standard normal CDF via ``math.erf``."""
     # erfc avoids catastrophic cancellation in the far negative tail
@@ -110,7 +113,7 @@ def strike_iv(
     spot: float,
     strike: float,
     dte_days: float,
-    surface: SkewSurface = SkewSurface(),
+    surface: SkewSurface = DEFAULT_SURFACE,
 ) -> float:
     """IV for a strike under the frozen skew surface.
 
@@ -134,7 +137,7 @@ def strike_for_delta(
     dvol: float,
     target_abs_delta: float,
     side: OptionSide,
-    surface: SkewSurface = SkewSurface(),
+    surface: SkewSurface = DEFAULT_SURFACE,
     r: float = 0.0,
 ) -> float:
     """Strike whose |delta| matches ``target_abs_delta``, by bisection.

@@ -1296,7 +1296,7 @@ def _compact(
 
     combined_core: dict[str, float] | None = None
     if params.combine_core:
-        combined_core = _combine_core(params, result, weights_cache, oos_start)
+        combined_core = _combine_core(params, metric_result, weights_cache, oos_start)
 
     gates = {
         "G1_OOS_SHARPE": ("PASS" if splits[oos_split]["sharpe"] >= 0.75 else "FAIL"),

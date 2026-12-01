@@ -1136,13 +1136,20 @@ def _execute_candidate(
                     cost,
                     funding,
                     entry_mode=cast(Any, str(p["entry_mode"])),
+                    exit_mode=cast(Any, str(p.get("exit_mode", "fixed_tp"))),
                     allow_short=_as_bool(p["allow_short"]),
                     atr_period=int(p["atr_period"]),
                     entry_atr_mult=float(p["entry_atr_mult"]),
                     target_atr_mult=float(p["target_atr_mult"]),
                     stop_atr_mult=float(p["stop_atr_mult"]),
+                    trail_atr_mult=float(p.get("trail_atr_mult", 1.5)),
                     max_hold_bars=int(int(p["max_hold_hours"]) / 24 * bars_per_day),
                     max_weight=float(p["max_weight"]),
+                    risk_per_trade=(
+                        None
+                        if p.get("risk_per_trade") is None
+                        else float(p["risk_per_trade"])
+                    ),
                     entry_slippage_bps=float(p["entry_slippage_bps"]),
                     bars_per_day=bars_per_day,
                     daily_gate=daily_gate,

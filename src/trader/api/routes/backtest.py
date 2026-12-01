@@ -70,7 +70,11 @@ def _run_sweep(params: BacktestSweepParams) -> BacktestSweepResult:
             raise ValueError(f"unknown strategy {sleeve!r}")
         preset = CANDIDATE_PRESETS[sleeve]
         tiers = params.fee_tiers or (
-            FUT_TIERS if preset.get("default_fee_tier") else SPOT_TIERS
+            ["adv2_spot"]
+            if preset.get("kind") == "options"
+            else FUT_TIERS
+            if preset.get("default_fee_tier")
+            else SPOT_TIERS
         )
         for tier in tiers:
             run_params = params.base.model_copy(

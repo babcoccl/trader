@@ -269,6 +269,40 @@ def coinbase_premium_weights(
     return w
 
 
+def vol_vrp_entry_signal(
+    closes: pd.DataFrame,
+    dvol: pd.DataFrame,
+    *,
+    symbol: str = "BTC-USD",
+    allowed_regimes: tuple[str, ...] = ("mixed",),
+    min_dvol: float = 0.45,
+    min_dvol_pct: float | None = 0.50,
+    dvol_pct_lookback: int = 252,
+    max_vol_term_ratio: float | None = None,
+    rv_short: int = 14,
+    rv_long: int = 60,
+) -> pd.Series:
+    """Causal elevated-IV entry gate for defined-risk short-vol cycles.
+
+    The value at close ``D`` uses only data through ``D``; the options
+    engine shifts it one more day before opening a cycle.
+    """
+    labels = rules_on(regime_anchor(closes)).map(regime.trend)
+    ok = labels.isin(allowed_regimes)
+    dvol_col = dvol[f"{symbol}_dvol_close"].reindex(closes.index).astype(float)
+    ok &= dvol_col >= min_dvol
+    if min_dvol_pct is not None:
+        pct = dvol_col.rolling(dvol_pct_lookback, min_periods=30).rank(pct=True)
+        ok &= pct >= min_dvol_pct
+    if max_vol_term_ratio is not None:
+        close = closes[symbol].astype(float)
+        rets = close.pct_change()
+        rv_s = rets.rolling(rv_short).std() * float(np.sqrt(365.0))
+        rv_l = rets.rolling(rv_long).std() * float(np.sqrt(365.0))
+        ok &= (rv_s / rv_l) < max_vol_term_ratio
+    return ok.fillna(False).astype(bool)
+
+
 def regime_composite_weights(
     closes: pd.DataFrame,
     funding: pd.DataFrame | None = None,
@@ -495,5 +529,37 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "short_vol_target": [0.25, 0.40],
         },
         "default_fee_tier": "adv2_fut",
+    },
+    "vol_vrp_condor": {
+        "label": "Regime-gated VRP iron condor (options)",
+        "kind": "options",
+        "requires": ["intraday", "vol_index"],
+        "defaults": {
+            "structure": "iron_condor",
+            "dte_days": 7,
+            "short_delta": 0.20,
+            "wing_delta": 0.10,
+            "max_loss_pct": 0.02,
+            "take_profit_pct": 0.50,
+            "allowed_regimes": "mixed",
+            "min_dvol": 0.45,
+            "min_dvol_pct": 0.50,
+            "dvol_pct_lookback": 252,
+            "max_vol_term_ratio": None,
+            "spread_pct": 0.06,
+            "collateral_apy": 0.0,
+        },
+        "bounds": {
+            "structure": ["iron_condor", "put_credit", "call_credit"],
+            "dte_days": [7, 14],
+            "short_delta": [0.15, 0.30],
+            "wing_delta": [0.05, 0.15],
+            "max_loss_pct": [0.01, 0.05],
+            "min_dvol": [0.25, 0.70],
+            "min_dvol_pct": [0.0, 0.90],
+            "dvol_pct_lookback": [60, 504],
+            "max_vol_term_ratio": [0.90, 1.50],
+            "collateral_apy": [0.0, 0.05],
+        },
     },
 }

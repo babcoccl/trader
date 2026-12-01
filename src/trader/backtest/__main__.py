@@ -68,6 +68,8 @@ def main() -> None:
     )
     parser.add_argument("--factor-params", help="JSON dict of factor param overrides")
     parser.add_argument("--factors-csv", help="factors_daily.csv path")
+    parser.add_argument("--target", choices=["return", "vrp"], default="return")
+    parser.add_argument("--vol-csv", help="vol_index_daily.csv path")
     args = parser.parse_args()
 
     if args.data and args.cost:
@@ -83,6 +85,8 @@ def main() -> None:
             service.FUNDING_CSV = Path(args.funding_csv)
         if args.factors_csv:
             service.FACTORS_CSV = Path(args.factors_csv)
+        if args.vol_csv:
+            service.VOL_INDEX_CSV = Path(args.vol_csv)
         board_rows = factors.run_board(
             assets=tuple(
                 a.strip().upper() for a in args.assets.split(",") if a.strip()
@@ -96,11 +100,32 @@ def main() -> None:
             else None,
             start=args.start,
             end=args.end,
+            target=args.target,
         )
         if args.format == "json":
             print(json.dumps(board_rows, default=str, indent=2, allow_nan=False))
         else:
-            print(factors.render_compact(board_rows, args.regime))
+            vrp_summary = (
+                factors.vrp_regime_summary(
+                    assets=tuple(
+                        a.strip().upper() for a in args.assets.split(",") if a.strip()
+                    ),
+                    horizons=tuple(
+                        int(h.strip()) for h in args.horizons.split(",") if h.strip()
+                    ),
+                    end=args.end,
+                )
+                if args.target == "vrp"
+                else None
+            )
+            print(
+                factors.render_compact(
+                    board_rows,
+                    args.regime,
+                    target=args.target,
+                    vrp_summary=vrp_summary,
+                )
+            )
         return
 
     from pathlib import Path

@@ -5,7 +5,9 @@ the requested starting capital, with an equal-weight buy-and-hold benchmark.
 """
 
 import json
+import math
 import os
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -21,12 +23,14 @@ from trader.api.schemas import (
     BacktestSummaryMetrics,
     BacktestTrade,
 )
-from trader.backtest import engine, subsidy
-from trader.backtest.costs import CostModel
+from trader.backtest import engine, options_engine, subsidy
+from trader.backtest.costs import CostModel, OptionsCostModel
+from trader.backtest.options_engine import Structure
 from trader.backtest.sleeves import (
     CANDIDATE_PRESETS,
     FUNDING_INTERVALS_PER_DAY,
     cross_sectional_momentum_weights,
+    vol_vrp_entry_signal,
 )
 from trader.strategy import regime
 
@@ -476,6 +480,304 @@ def _candidate_weights(
     raise ValueError(f"unknown candidate sleeve {sleeve!r}")
 
 
+def _regime_tuple(value: Any) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return tuple(x.strip() for x in value.split(",") if x.strip())
+    return tuple(str(x) for x in value)
+
+
+def _run_options_meta(
+    spot_us: pd.Series,
+    dvol: pd.Series,
+    entry_signal: pd.Series,
+    p: dict[str, Any],
+    *,
+    start: str,
+    end: str,
+    symbol: str,
+    spread_multiplier: float = 1.0,
+    collateral_apy: float | None = None,
+) -> options_engine.OptionsRunMeta:
+    cost = OptionsCostModel(
+        spread_pct=float(p["spread_pct"]), spread_multiplier=spread_multiplier
+    )
+    return options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        entry_signal,
+        symbol=symbol,
+        structure=cast(Structure, str(p["structure"])),
+        dte_days=int(p["dte_days"]),
+        short_delta=float(p["short_delta"]),
+        wing_delta=float(p["wing_delta"]),
+        max_loss_pct=float(p["max_loss_pct"]),
+        take_profit_pct=float(p["take_profit_pct"]),
+        cost=cost,
+        collateral_apy=(
+            float(p["collateral_apy"]) if collateral_apy is None else collateral_apy
+        ),
+        start=start,
+        end=end,
+    )
+
+
+def _single_cycle_table(
+    spot_us: pd.Series,
+    dvol: pd.Series,
+    p: dict[str, Any],
+    *,
+    end: str,
+    symbol: str,
+) -> pd.Series:
+    """Hypothetical net return of one cycle opened on each OOS weekday."""
+    dates = spot_us.loc["2024-01-01":end].index
+    out = pd.Series(0.0, index=dates, dtype=float)
+    if len(dates) == 0:
+        return out
+    signal_idx = pd.date_range(
+        spot_us.index[0] - pd.Timedelta(days=1), spot_us.index[-1], freq="D"
+    )
+    for day in dates:
+        sig = pd.Series(False, index=signal_idx)
+        decision_day = day - pd.Timedelta(days=1)
+        if decision_day in sig.index:
+            sig.loc[decision_day] = True
+        meta = _run_options_meta(
+            spot_us,
+            dvol,
+            sig,
+            p,
+            start=decision_day.date().isoformat(),
+            end=end,
+            symbol=symbol,
+            collateral_apy=0.0,
+        )
+        value = meta.cycle_returns.get(day, 0.0)
+        out.loc[day] = float(value) if pd.notna(value) else 0.0
+    return out
+
+
+def _cycle_mask_score(
+    cycle_table: pd.Series, entry_mask: pd.Series, hold_days_step: int
+) -> float:
+    mask = entry_mask.reindex(cycle_table.index).fillna(False).astype(bool)
+    values: list[float] = []
+    next_allowed = 0
+    for i, triggered in enumerate(mask.to_numpy(dtype=bool)):
+        if triggered and i >= next_allowed:
+            values.append(float(cycle_table.iloc[i]))
+            next_allowed = i + hold_days_step
+    if len(values) < 2:
+        return 0.0
+    r = np.asarray(values, dtype=float)
+    std = float(r.std(ddof=1))
+    if std <= 0.0 or not np.isfinite(std):
+        return 0.0
+    return float(r.mean() * math.sqrt(len(r)) / std)
+
+
+def options_gate_placebo(
+    cycle_table: pd.Series,
+    entry_mask: pd.Series,
+    hold_days_step: int,
+    n_runs: int = 500,
+    seed: int = 42,
+) -> float:
+    """Circular-shift placebo p-value for an options entry gate."""
+    if len(cycle_table) < 2 or len(entry_mask) < 2:
+        return 1.0
+    mask = entry_mask.reindex(cycle_table.index).fillna(False).astype(bool)
+    real = _cycle_mask_score(cycle_table, mask, hold_days_step)
+    n = len(mask)
+    if n - 1 <= n_runs:
+        offsets = np.arange(1, n)
+    else:
+        rng = np.random.default_rng(seed)
+        offsets = rng.integers(1, n, size=n_runs)
+    beats = 0
+    arr = mask.to_numpy(dtype=bool)
+    for offset in offsets:
+        shifted = pd.Series(np.roll(arr, int(offset)), index=mask.index)
+        if _cycle_mask_score(cycle_table, shifted, hold_days_step) >= real:
+            beats += 1
+    return (1 + beats) / (len(offsets) + 1)
+
+
+def _nav_only(result: engine.BacktestResult) -> engine.BacktestResult:
+    if result.nav_equity is None:
+        return result
+    return replace(result, equity=result.nav_equity)
+
+
+def _options_tail_metrics(nav: pd.Series) -> dict[str, float]:
+    rets = nav.loc["2024-01-01":].pct_change().dropna()
+    if len(rets) < 2:
+        return {"sortino": 0.0, "skewness": 0.0, "cvar_99": 0.0}
+    span = float((rets.index[-1] - rets.index[0]).total_seconds())
+    ppy = len(rets) * engine.ANN * 86400.0 / span if span > 0 else float(engine.ANN)
+    downside = rets[rets < 0.0]
+    downside_std = float(downside.std()) if len(downside) > 1 else 0.0
+    sortino = (
+        float(rets.mean() / downside_std * math.sqrt(ppy))
+        if downside_std > 0.0 and np.isfinite(downside_std)
+        else 0.0
+    )
+    skewness = cast(float, rets.skew())
+    if not np.isfinite(skewness):
+        skewness = 0.0
+    cutoff = float(rets.quantile(0.01))
+    cvar = float(rets[rets <= cutoff].mean())
+    return {
+        "sortino": sortino if np.isfinite(sortino) else 0.0,
+        "skewness": skewness,
+        "cvar_99": cvar if np.isfinite(cvar) else 0.0,
+    }
+
+
+def _execute_options_candidate(
+    params: BacktestParams,
+    p: dict[str, Any],
+    closes: pd.DataFrame,
+    intraday: dict[str, pd.DataFrame] | None,
+    vol_index: pd.DataFrame | None,
+    available: list[str],
+    tier: str,
+    weights_cache: _WeightsCache | None,
+) -> BacktestResult:
+    primary = available[0]
+    if intraday is None or vol_index is None:
+        return _missing_data_result(params, "intraday or vol_index data is missing")
+    if primary not in intraday:
+        return _missing_data_result(params, f"intraday has no bars for {primary}")
+    dvol_col = f"{primary}_dvol_close"
+    if dvol_col not in vol_index.columns:
+        return _missing_data_result(params, f"vol_index has no {dvol_col} column")
+
+    start = max(date.fromisoformat(params.start_date), date(2021, 4, 1)).isoformat()
+    if start > params.end_date:
+        raise ValueError(
+            f"no options data between {params.start_date} and {params.end_date}"
+        )
+    min_dvol_pct = p["min_dvol_pct"]
+    max_vol_term_ratio = p["max_vol_term_ratio"]
+    signal = vol_vrp_entry_signal(
+        closes,
+        vol_index,
+        symbol=primary,
+        allowed_regimes=_regime_tuple(p["allowed_regimes"]),
+        min_dvol=float(p["min_dvol"]),
+        min_dvol_pct=None if min_dvol_pct is None else float(min_dvol_pct),
+        dvol_pct_lookback=int(p["dvol_pct_lookback"]),
+        max_vol_term_ratio=(
+            None if max_vol_term_ratio is None else float(max_vol_term_ratio)
+        ),
+    )
+    spot_us = options_engine.us_session_close_prices(intraday[primary], closes[primary])
+    if spot_us.loc[start : params.end_date].empty:
+        return _missing_data_result(
+            params, f"no US-session marks between {start} and {params.end_date}"
+        )
+    dvol = vol_index[dvol_col].astype(float)
+
+    meta = _run_options_meta(
+        spot_us,
+        dvol,
+        signal,
+        p,
+        start=start,
+        end=params.end_date,
+        symbol=primary,
+    )
+    stress = _run_options_meta(
+        spot_us,
+        dvol,
+        signal,
+        p,
+        start=start,
+        end=params.end_date,
+        symbol=primary,
+        spread_multiplier=2.0,
+        collateral_apy=0.0,
+    )
+    always_on = pd.Series(
+        True, index=pd.date_range(spot_us.index[0], spot_us.index[-1], freq="D")
+    )
+    unconditional = _run_options_meta(
+        spot_us,
+        dvol,
+        always_on,
+        p,
+        start=start,
+        end=params.end_date,
+        symbol=primary,
+        collateral_apy=0.0,
+    )
+
+    cycle_table = _single_cycle_table(
+        spot_us, dvol, p, end=params.end_date, symbol=primary
+    )
+    entry_mask = meta.entry_mask.reindex(cycle_table.index).fillna(False).astype(bool)
+    p_gate = options_gate_placebo(
+        cycle_table, entry_mask, int(p["dte_days"]), n_runs=500
+    )
+
+    nav_result = _nav_only(meta.result)
+    stress_nav = _nav_only(stress.result)
+    unconditional_nav = _nav_only(unconditional.result)
+    splits = {
+        "is_2021_2023": _split_stats(nav_result, 1.0, None, "2023-12-31"),
+        "oos_2024_plus": _split_stats(nav_result, 1.0, "2024-01-01", None),
+        "full": _split_stats(nav_result, 1.0, None, None),
+    }
+    splits["oos_2022_plus"] = splits["oos_2024_plus"]
+    splits["is_2018_2021"] = splits["is_2021_2023"]
+    stress_stats = _split_stats(stress_nav, 1.0, "2024-01-01", None)
+    unconditional_stats = _split_stats(unconditional_nav, 1.0, "2024-01-01", None)
+    nav = meta.result.nav_equity
+    if nav is None:
+        raise ValueError("options engine did not produce nav_equity")
+    metrics = _options_tail_metrics(nav)
+    metrics.update(
+        {
+            "assignments": float(meta.assignments),
+            "stress_2x_oos_cagr": float(stress_stats["cagr"]),
+            "unconditional_oos_calmar": float(unconditional_stats["calmar"]),
+            "unconditional_oos_max_dd": float(unconditional_stats["max_dd"]),
+            "p_gate": float(p_gate),
+        }
+    )
+    options_payload = {
+        "splits": splits,
+        "metrics": metrics,
+        "gated_oos_calmar": float(splits["oos_2024_plus"]["calmar"]),
+    }
+
+    result = meta.result
+    capital = float(params.starting_capital)
+    idx = result.equity.index
+    daily_bench = _benchmark(closes, closes.index).reindex(idx, method="ffill")
+    first_bench = (
+        float(daily_bench.dropna().iloc[0]) if daily_bench.notna().any() else 1.0
+    )
+    bench = (daily_bench.ffill().fillna(first_bench) / first_bench) * capital
+    prices = spot_us.reindex(idx).ffill()
+    return _wrap_result(
+        params,
+        result,
+        result.equity * capital,
+        bench,
+        prices,
+        primary,
+        opens=None,
+        closes=closes,
+        combined=None,
+        tier=tier,
+        data_status="ok",
+        weights_cache=weights_cache,
+        options_payload=options_payload,
+    )
+
+
 def _execute_candidate(
     params: BacktestParams,
     weights_cache: _WeightsCache | None = None,
@@ -501,6 +803,7 @@ def _execute_candidate(
     funding = load_funding(FUNDING_CSV) if "funding" in needs else None
     intraday = load_intraday(INTRADAY_CSV) if "intraday" in needs else None
     external = load_factors(FACTORS_CSV) if needs_external else None
+    vol_index = load_vol_index(VOL_INDEX_CSV) if "vol_index" in needs else None
     if "funding" in needs and funding is None:
         missing.append(
             f"funding ({FUNDING_CSV} — run scripts/fetch_backtest_data.py --funding)"
@@ -513,6 +816,10 @@ def _execute_candidate(
         missing.append(
             f"external_factors ({FACTORS_CSV} — run "
             "scripts/fetch_backtest_data.py --factors)"
+        )
+    if "vol_index" in needs and vol_index is None:
+        missing.append(
+            f"vol_index ({VOL_INDEX_CSV} — run scripts/fetch_backtest_data.py --vol)"
         )
     if missing:
         return _missing_data_result(params, "; ".join(missing))
@@ -578,6 +885,17 @@ def _execute_candidate(
             date.fromisoformat(params.start_date),
             cast(pd.Timestamp, first).date(),
         ).isoformat()
+        if preset["kind"] == "options":
+            return _execute_options_candidate(
+                params,
+                p,
+                closes,
+                intraday,
+                vol_index,
+                available,
+                tier,
+                weights_cache,
+            )
         band = float(p.get("rebalance_band", 0.20))
         # Signals/weights do not depend on the fee tier or rebalance band:
         # a sweep passes one ephemeral cache so each (sleeve, params) is
@@ -876,13 +1194,21 @@ def _compact(
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
+    options_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    equity = result.equity
-    splits = {
-        "is_2018_2021": _split_stats(result, 1.0, None, "2021-12-31"),
-        "oos_2022_plus": _split_stats(result, 1.0, "2022-01-01", None),
-        "full": _split_stats(result, 1.0, None, None),
-    }
+    metric_result = _nav_only(result) if options_payload is not None else result
+    equity = metric_result.equity
+    if options_payload is not None:
+        splits = cast(dict[str, dict[str, float]], options_payload["splits"])
+        oos_start = "2024-01-01"
+    else:
+        splits = {
+            "is_2018_2021": _split_stats(result, 1.0, None, "2021-12-31"),
+            "oos_2022_plus": _split_stats(result, 1.0, "2022-01-01", None),
+            "full": _split_stats(result, 1.0, None, None),
+        }
+        oos_start = "2022-01-01"
+    oos_split = "oos_2024_plus" if options_payload is not None else "oos_2022_plus"
 
     # Regime attribution runs on a daily grid: intraday equity is resampled
     # to daily closes so regime days (not bars) drive days_pct, and trades
@@ -893,7 +1219,7 @@ def _compact(
         if step_secs < 86400:
             eq_regimes = equity.resample("1D").last().dropna()
     rets = eq_regimes.pct_change().fillna(0.0)
-    oos = rets.loc["2022-01-01":]
+    oos = rets.loc[oos_start:]
     oos_regimes: dict[str, dict[str, float]] = {}
     if closes is not None and not oos.empty:
         from trader.backtest.sleeves import regime_anchor, rules_on
@@ -901,12 +1227,12 @@ def _compact(
         on = rules_on(regime_anchor(closes))
         labels = on.map(regime.trend).reindex(eq_regimes.index)
         for label in ("uptrend", "mixed", "downtrend"):
-            mask = labels.loc["2022-01-01":] == label
+            mask = labels.loc[oos_start:] == label
             days = oos[mask]
             tr = [
                 t
                 for t in result.trades
-                if t["date"] >= pd.Timestamp("2022-01-01")
+                if t["date"] >= pd.Timestamp(oos_start)
                 and bool(mask.get(pd.Timestamp(t["date"]).normalize(), False))
             ]
             oos_regimes[label] = {
@@ -928,7 +1254,7 @@ def _compact(
                 "net_pnl_pct": 0.0,
             }
 
-    oos_eq = equity.loc["2022-01-01":]
+    oos_eq = equity.loc[oos_start:]
     yr = (oos_eq.resample("YE").last() / oos_eq.resample("YE").first() - 1).dropna()
     yearly = {
         str(cast(pd.Timestamp, k).year): round(float(v), 6) for k, v in yr.items()
@@ -967,10 +1293,12 @@ def _compact(
                 net = final_mv + cashflow
                 asset_contrib[s.split("-")[0]] = round(net / tot, 6)
 
+    combined_core: dict[str, float] | None = None
+    if params.combine_core:
+        combined_core = _combine_core(params, result, weights_cache, oos_start)
+
     gates = {
-        "G1_OOS_SHARPE": (
-            "PASS" if splits["oos_2022_plus"]["sharpe"] >= 0.75 else "FAIL"
-        ),
+        "G1_OOS_SHARPE": ("PASS" if splits[oos_split]["sharpe"] >= 0.75 else "FAIL"),
         "G2_NON_UPTREND": (
             "PASS"
             if oos_regimes["downtrend"]["net_pnl_pct"]
@@ -978,9 +1306,7 @@ def _compact(
             > 0
             else "FAIL"
         ),
-        "G5_CADENCE": (
-            "PASS" if splits["oos_2022_plus"]["trades_per_mo"] >= 2 else "INFO"
-        ),
+        "G5_CADENCE": ("PASS" if splits[oos_split]["trades_per_mo"] >= 2 else "INFO"),
     }
     if combined is not None:
         combo, trend_res = combined
@@ -988,16 +1314,14 @@ def _compact(
         gates["G3_DD_LIMIT"] = "PASS" if combo_dd >= -0.30 else "FAIL"
     else:
         gates["G3_DD_LIMIT"] = (
-            "PASS" if splits["oos_2022_plus"]["max_dd"] >= -0.30 else "FAIL"
+            "PASS" if splits[oos_split]["max_dd"] >= -0.30 else "FAIL"
         )
     # G4: OOS CAGR positive at the harsher survival tier is checked by sweep;
     # here report pass when OOS CAGR is positive at the requested tier.
-    gates["G4_ADV1_SURVIVAL"] = (
-        "PASS" if splits["oos_2022_plus"]["cagr"] > 0 else "FAIL"
-    )
+    gates["G4_ADV1_SURVIVAL"] = "PASS" if splits[oos_split]["cagr"] > 0 else "FAIL"
 
     placebo_p: float | None = None
-    oos_idx = equity.index[equity.index >= pd.Timestamp("2022-01-01")]
+    oos_idx = equity.index[equity.index >= pd.Timestamp(oos_start)]
     # Held post-band positions, not pre-band targets: changing only the
     # rebalance band changes the realized series the gate scores.
     held = result.held_weights if result.held_weights is not None else result.weights
@@ -1020,7 +1344,7 @@ def _compact(
         # Intraday: no opens, so daily-mean held weights are permuted
         # against close-to-close daily returns on the OOS window.
         daily_w = result.weights.resample("1D").mean()
-        oos_daily_idx = daily_w.index[daily_w.index >= pd.Timestamp("2022-01-01")]
+        oos_daily_idx = daily_w.index[daily_w.index >= pd.Timestamp(oos_start)]
         # The intraday book can hold symbols the requested daily-closes
         # subset lacks (single-asset runs): score only positions we have
         # prices for rather than crediting uncovered ones a zero return.
@@ -1034,6 +1358,30 @@ def _compact(
             gates["G6_PLACEBO"] = "INFO"
     else:
         gates["G6_PLACEBO"] = "INFO"
+
+    if options_payload is not None:
+        metrics = cast(dict[str, float], options_payload["metrics"])
+        core_ok = True
+        if params.combine_core:
+            core_ok = (
+                combined_core is not None
+                and combined_core["calmar_delta"] > 0.0
+                and combined_core["oos_corr"] < 0.30
+            )
+        gates["G3_DD_LIMIT"] = (
+            "PASS" if splits[oos_split]["max_dd"] >= -0.25 and core_ok else "FAIL"
+        )
+        gates["G4_ADV1_SURVIVAL"] = (
+            "PASS" if metrics["stress_2x_oos_cagr"] > 0.0 else "FAIL"
+        )
+        gates["G6_PLACEBO"] = (
+            "PASS"
+            if metrics["p_gate"] <= 0.05
+            and cast(float, options_payload["gated_oos_calmar"])
+            > metrics["unconditional_oos_calmar"]
+            else "FAIL"
+        )
+        placebo_p = metrics["p_gate"]
 
     compact = {
         "strategy": params.strategy_sleeve,
@@ -1076,10 +1424,10 @@ def _compact(
         )
         compact["combined"] = combo_stats
 
-    if params.combine_core:
-        combined_core = _combine_core(params, result, weights_cache)
-        if combined_core is not None:
-            compact["combined_core"] = combined_core
+    if options_payload is not None:
+        compact["options_metrics"] = options_payload["metrics"]
+    if combined_core is not None:
+        compact["combined_core"] = combined_core
 
     return compact
 
@@ -1088,6 +1436,7 @@ def _combine_core(
     params: BacktestParams,
     result: engine.BacktestResult,
     weights_cache: _WeightsCache | None = None,
+    oos_start: str = "2022-01-01",
 ) -> dict[str, float] | None:
     """Core-satellite blend against the locked-in regime_composite baseline.
 
@@ -1179,7 +1528,7 @@ def _combine_core(
         if step < 86400:
             cand = cand.resample("1D").last().dropna()
     idx = core_eq.index.intersection(cand.index)
-    idx = idx[idx >= pd.Timestamp("2022-01-01")]
+    idx = idx[idx >= pd.Timestamp(oos_start)]
     if len(idx) < 2:
         return None
     r_core = core_eq.pct_change()
@@ -1234,7 +1583,12 @@ def _report(compact: dict[str, Any]) -> str:
         "| AvgBps | Turn/yr | FeeDrag | Exp |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for name in ("is_2018_2021", "oos_2022_plus", "full"):
+    split_names = (
+        ("is_2021_2023", "oos_2024_plus", "full")
+        if "options_metrics" in compact
+        else ("is_2018_2021", "oos_2022_plus", "full")
+    )
+    for name in split_names:
         r = s[name]
         rows.append(
             f"| {name} | {r['cagr']:.1%} | {r['sharpe']:.2f} | {r['max_dd']:.1%} | "
@@ -1261,6 +1615,15 @@ def _report(compact: dict[str, Any]) -> str:
         "asset_contrib: "
         + ", ".join(f"{a} {v:.1%}" for a, v in compact["asset_contrib"].items())
     )
+    if "options_metrics" in compact:
+        m = compact["options_metrics"]
+        rows.append(
+            f"options_metrics: sortino {m['sortino']:.2f} skew {m['skewness']:.2f} "
+            f"cvar99 {m['cvar_99']:.2%} assignments {m['assignments']:.0f} "
+            f"stress2x_cagr {m['stress_2x_oos_cagr']:.1%} "
+            f"uncond_calmar {m['unconditional_oos_calmar']:.2f} "
+            f"p_gate {m['p_gate']:.4f}"
+        )
     if "combined" in compact:
         c = compact["combined"]
         rows.append(
@@ -1298,9 +1661,18 @@ def _wrap_result(
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
+    options_payload: dict[str, Any] | None = None,
 ) -> BacktestResult:
     compact = _compact(
-        params, result, opens, closes, combined, tier, data_status, weights_cache
+        params,
+        result,
+        opens,
+        closes,
+        combined,
+        tier,
+        data_status,
+        weights_cache,
+        options_payload,
     )
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)

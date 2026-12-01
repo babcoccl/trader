@@ -172,6 +172,22 @@ def test_core_blend_keeps_weekend_core_return(monkeypatch: pytest.MonkeyPatch) -
     assert out is not None
     assert out["oos_cagr"] > 0.0
 
+    extended_days = pd.DatetimeIndex(
+        ["2024-01-05", "2024-01-08", "2024-01-09", "2024-01-10"]
+    )
+    extended_eq = pd.Series([1.0, 1.0, 0.5, 0.5], index=extended_days)
+    extended = engine.BacktestResult(
+        equity=extended_eq,
+        weights=pd.DataFrame({"BTC-USD": pd.Series(0.0, index=extended_days)}),
+        turnover=pd.Series(0.0, index=extended_days),
+        exposure=pd.Series(0.0, index=extended_days),
+    )
+    out = service._combine_core(
+        BacktestParams(combine_core=True), extended, oos_start="2024-01-01"
+    )
+    assert out is not None
+    assert out["oos_max_dd"] == pytest.approx(0.0)
+
 
 def test_options_gate_placebo_crash_skip_and_random_mask() -> None:
     idx = pd.bdate_range("2024-01-01", periods=160)

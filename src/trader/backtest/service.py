@@ -1045,7 +1045,7 @@ def _execute_candidate(
                 max_weight=float(p["max_weight"]),
                 weekdays_only=_as_bool(p["weekdays_only"]),
             )
-        elif sleeve == "intraday_flush_perp":
+        elif sleeve in ("intraday_flush_perp", "intraday_vol_breakout_perp"):
             bars = {s: f for s, f in bars.items() if s in set(params.asset_universe)}
             if not bars:
                 return _missing_data_result(
@@ -1066,23 +1066,41 @@ def _execute_candidate(
                     if rf == "non_uptrend"
                     else labels == rf
                 )
-            result = engine.run_intraday_flush_perp(
-                bars,
-                cost,
-                funding,
-                allow_short=_as_bool(p["allow_short"]),
-                atr_period=int(p["atr_period"]),
-                entry_atr_mult=float(p["entry_atr_mult"]),
-                target_atr_mult=float(p["target_atr_mult"]),
-                stop_atr_mult=float(p["stop_atr_mult"]),
-                max_hold_bars=int(int(p["max_hold_hours"]) / 24 * bars_per_day),
-                crash_veto_24h=float(p["crash_veto_24h"]),
-                pump_veto_24h=float(p["pump_veto_24h"]),
-                max_weight=float(p["max_weight"]),
-                trade_through_bps=float(p["trade_through_bps"]),
-                bars_per_day=bars_per_day,
-                daily_gate=daily_gate,
-            )
+            if sleeve == "intraday_flush_perp":
+                result = engine.run_intraday_flush_perp(
+                    bars,
+                    cost,
+                    funding,
+                    allow_short=_as_bool(p["allow_short"]),
+                    atr_period=int(p["atr_period"]),
+                    entry_atr_mult=float(p["entry_atr_mult"]),
+                    target_atr_mult=float(p["target_atr_mult"]),
+                    stop_atr_mult=float(p["stop_atr_mult"]),
+                    max_hold_bars=int(int(p["max_hold_hours"]) / 24 * bars_per_day),
+                    crash_veto_24h=float(p["crash_veto_24h"]),
+                    pump_veto_24h=float(p["pump_veto_24h"]),
+                    max_weight=float(p["max_weight"]),
+                    trade_through_bps=float(p["trade_through_bps"]),
+                    bars_per_day=bars_per_day,
+                    daily_gate=daily_gate,
+                )
+            else:
+                result = engine.run_intraday_vol_breakout_perp(
+                    bars,
+                    cost,
+                    funding,
+                    entry_mode=cast(Any, str(p["entry_mode"])),
+                    allow_short=_as_bool(p["allow_short"]),
+                    atr_period=int(p["atr_period"]),
+                    entry_atr_mult=float(p["entry_atr_mult"]),
+                    target_atr_mult=float(p["target_atr_mult"]),
+                    stop_atr_mult=float(p["stop_atr_mult"]),
+                    max_hold_bars=int(int(p["max_hold_hours"]) / 24 * bars_per_day),
+                    max_weight=float(p["max_weight"]),
+                    entry_slippage_bps=float(p["entry_slippage_bps"]),
+                    bars_per_day=bars_per_day,
+                    daily_gate=daily_gate,
+                )
         else:
             result = engine.run_intraday_flush_mr(
                 bars,

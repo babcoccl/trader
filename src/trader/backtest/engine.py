@@ -7,7 +7,7 @@ trading band, with ``taker_fee + slippage`` charged on traded notional.
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal, NotRequired, TypedDict, cast
+from typing import Any, Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 import pandas as pd
@@ -718,7 +718,7 @@ def run_intraday_session_flow(
     close_hour = exit_hour_utc - 1
 
     cash = 1.0
-    positions: dict[str, dict[str, float]] = {}
+    positions: dict[str, dict[str, Any]] = {}
     equity = pd.Series(index=idx, dtype=float)
     turnover = pd.Series(0.0, index=idx)
     exposure = pd.Series(index=idx, dtype=float)
@@ -768,6 +768,7 @@ def run_intraday_session_flow(
                         "side": side,
                         "basis": price,
                         "mark": price,
+                        "close_after": day + pd.Timedelta(hours=close_hour),
                     }
                     trades.append(
                         TradeFill(
@@ -784,13 +785,14 @@ def run_intraday_session_flow(
                     turnover[ts] += notional
 
         # Session close: flat at the close of the ``close_hour`` bar, or at
-        # the close of the first later bar when that bar is missing. A
-        # symbol with a gap in its own frame keeps its position until its
-        # next bar.
-        if ts.hour >= close_hour:
-            for s, pos in list(positions.items()):
-                if ts not in bars[s].index:
-                    continue
+        # the close of the symbol's first bar at or after that deadline —
+        # a gap crossing midnight cannot leave a position marked outside
+        # the session. A symbol whose frame simply ends mid-session is
+        # closed on its last bar so no fill goes unbooked.
+        for s, pos in list(positions.items()):
+            if ts not in bars[s].index:
+                continue
+            if ts >= pos["close_after"] or ts == bars[s].index[-1]:
                 price = float(bars[s].loc[ts, "close"])
                 notional = pos["units"] * price
                 fee = notional * taker_rate

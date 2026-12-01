@@ -226,6 +226,37 @@ def test_one_bar_window_closes_same_bar() -> None:
     assert (res.gross_exposure[idx.hour >= 21] == 0.0).all()
 
 
+def test_gap_closes_at_first_bar_past_deadline() -> None:
+    """A missing 20:00 exit bar does not hold the position overnight:
+    the position closes at the first available bar at/past the deadline."""
+    days = pd.date_range("2024-01-01", periods=3, freq="D")
+    frame = _hourly_bars(days=3).drop(pd.Timestamp("2024-01-02 20:00"))
+    res = _run({"BTC-USD": frame}, _signal(days))
+    exits = [
+        t
+        for t in res.trades
+        if t["closing"] and t["date"].normalize() == pd.Timestamp("2024-01-02")
+    ]
+    assert len(exits) == 1
+    assert exits[0]["date"] == pd.Timestamp("2024-01-02 21:00")
+    # Nothing marked between Tuesday's close and Wednesday's open.
+    overnight = res.gross_exposure["2024-01-02 21:00":"2024-01-03 12:00"]
+    assert (overnight == 0.0).all()
+
+
+def test_partial_final_session_force_closes() -> None:
+    """Data ending mid-session still books the closing fill on the last bar."""
+    days = pd.date_range("2024-01-01", periods=3, freq="D")
+    frame = _hourly_bars(days=3)
+    frame = frame[frame.index <= "2024-01-03 15:00"]  # last day stops mid-session
+    res = _run({"BTC-USD": frame}, _signal(days))
+    entries = [t for t in res.trades if not t["closing"]]
+    exits = [t for t in res.trades if t["closing"]]
+    assert len(entries) == len(exits) == 2
+    assert exits[-1]["date"] == frame.index[-1]
+    assert res.gross_exposure.iloc[-1] == 0.0
+
+
 def test_end_to_end() -> None:
     if service.load_intraday() is None or service.load_factors() is None:
         pytest.skip("intraday/factors CSVs absent")

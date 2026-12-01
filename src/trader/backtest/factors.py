@@ -595,6 +595,7 @@ def run_board(
 def vrp_regime_summary(
     assets: tuple[str, ...] = ("BTC", "ETH"),
     horizons: tuple[int, ...] = VRP_HORIZONS,
+    start: str | None = None,
     end: str | None = None,
 ) -> list[dict[str, Any]]:
     """Unconditional forward-VRP stats by (asset, horizon, split, regime).
@@ -620,6 +621,8 @@ def vrp_regime_summary(
             end_ok = np.ones(len(closes.index), dtype=bool)
             if end is not None:
                 end_ok = closes.index <= pd.Timestamp(end) - pd.Timedelta(days=h)
+            if start is not None:
+                end_ok = end_ok & (closes.index >= pd.Timestamp(start))
             splits = {
                 "is_2021_2023": (
                     (closes.index >= pd.Timestamp(VOL_IS_START))

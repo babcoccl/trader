@@ -562,11 +562,12 @@ def _cycle_mask_score(
 ) -> float:
     mask = entry_mask.reindex(cycle_table.index).fillna(False).astype(bool)
     values: list[float] = []
-    next_allowed = 0
+    next_allowed: pd.Timestamp | None = None
     for i, triggered in enumerate(mask.to_numpy(dtype=bool)):
-        if triggered and i >= next_allowed:
+        day = cast(pd.Timestamp, mask.index[i])
+        if triggered and (next_allowed is None or day >= next_allowed):
             values.append(float(cycle_table.iloc[i]))
-            next_allowed = i + hold_days_step
+            next_allowed = day + pd.Timedelta(days=hold_days_step)
     if len(values) < 2:
         return 0.0
     r = np.asarray(values, dtype=float)

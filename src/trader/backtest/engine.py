@@ -212,10 +212,16 @@ def run_weights(
                         # Covering a short: pnl vs the short basis.
                         cover = min(qty, -prev_units)
                         pnl = (basis[s] - o[s]) * cover
-                        # Any remainder flips long at today's open.
-                        basis[s] = o[s] if qty - cover > 1e-12 else basis[s]
-                        if abs(prev_units + qty) <= 1e-12:
-                            basis[s] = 0.0
+                        # Any remainder flips long at today's open; only the
+                        # covered units are the fill's size (mirrors the SELL
+                        # branch, which clamps qty to the sold portion).
+                        flips_long = qty - cover > 1e-12
+                        qty = cover
+                        basis[s] = (
+                            o[s]
+                            if flips_long
+                            else (0.0 if abs(prev_units + qty) <= 1e-12 else basis[s])
+                        )
                 else:
                     side = "SELL"
                     if prev_units > 0:

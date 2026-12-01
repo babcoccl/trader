@@ -649,6 +649,13 @@ def _execute_candidate(
             )
         bars_per_day = {"1h": 24, "4h": 6}[str(p["bar_tf"])]
         if sleeve == "intraday_flush_perp":
+            bars = {s: f for s, f in bars.items() if s in set(params.asset_universe)}
+            if not bars:
+                return _missing_data_result(
+                    params,
+                    f"no intraday bars for {params.asset_universe} between "
+                    f"{params.start_date} and {params.end_date}",
+                )
             rf = str(p["regime_filter"])
             if rf not in ("all", "non_uptrend", "mixed", "downtrend"):
                 raise ValueError(f"unknown regime_filter {rf!r}")

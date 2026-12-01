@@ -12,7 +12,7 @@ from trader.backtest import service
 from trader.core.clock import FrozenClock
 
 
-def _load_fetch_mod():
+def _load_fetch_mod(monkeypatch: pytest.MonkeyPatch):
     spec = importlib.util.spec_from_file_location(
         "fetch_backtest_data",
         Path(__file__).resolve().parents[2] / "scripts/fetch_backtest_data.py",
@@ -20,7 +20,7 @@ def _load_fetch_mod():
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.time.sleep = lambda *_a, **_k: None
+    monkeypatch.setattr(mod.time, "sleep", lambda *_a, **_k: None)
     return mod
 
 
@@ -32,7 +32,7 @@ def test_fetch_dvol_percent_to_decimal_and_open_day_excluded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """DVOL percent rows convert to decimals; the still-open day is dropped."""
-    mod = _load_fetch_mod()
+    mod = _load_fetch_mod(monkeypatch)
     urls: list[str] = []
 
     def fake_get(url: str):
@@ -57,7 +57,7 @@ def test_fetch_dvol_percent_to_decimal_and_open_day_excluded(
 
 def test_fetch_dvol_paginates_until_today(monkeypatch: pytest.MonkeyPatch) -> None:
     """Chunks advance from VOL_START and stop once next_start >= today_ms."""
-    mod = _load_fetch_mod()
+    mod = _load_fetch_mod(monkeypatch)
     calls: list[tuple[int, int]] = []
 
     def fake_get(url: str):
@@ -95,7 +95,8 @@ def test_bundled_vol_index_csv_loads() -> None:
     d = service.load_vol_index()
     assert d is not None
     assert d.index[0] <= pd.Timestamp("2021-03-24") + pd.Timedelta(days=7)
-    assert d.index[-1] < pd.Timestamp(datetime.now(UTC).date())
+    assert d.index.is_monotonic_increasing
+    assert d.index[-1] >= pd.Timestamp("2026-11-01")
     for col in d.columns:
         vals = d[col].dropna()
         assert vals.apply(math.isfinite).all()

@@ -61,7 +61,7 @@ def main() -> None:
     parser.add_argument("--funding-csv", help="funding_daily.csv path")
     parser.add_argument("--intraday-csv", help="intraday 1h CSV path")
     parser.add_argument("--factor-board", action="store_true")
-    parser.add_argument("--assets", default="BTC,ETH")
+    parser.add_argument("--assets", default=None)
     parser.add_argument("--horizons", help="default 1,3,5,10 (return) or 7,14 (vrp)")
     parser.add_argument(
         "--regime", choices=["all", "uptrend", "mixed", "downtrend"], default="all"
@@ -96,7 +96,9 @@ def main() -> None:
         )
         board_rows = factors.run_board(
             assets=tuple(
-                a.strip().upper() for a in args.assets.split(",") if a.strip()
+                a.strip().upper()
+                for a in (args.assets or "BTC,ETH").split(",")
+                if a.strip()
             ),
             horizons=horizons,
             regime_filter=args.regime,
@@ -113,7 +115,9 @@ def main() -> None:
             vrp_summary = (
                 factors.vrp_regime_summary(
                     assets=tuple(
-                        a.strip().upper() for a in args.assets.split(",") if a.strip()
+                        a.strip().upper()
+                        for a in (args.assets or "BTC,ETH").split(",")
+                        if a.strip()
                     ),
                     horizons=horizons,
                     start=args.start,
@@ -179,9 +183,15 @@ def main() -> None:
         )
         sys.exit(2)
 
+    asset_universe = (
+        [f"{a.strip().upper()}-USD" for a in args.assets.split(",") if a.strip()]
+        if args.assets
+        else None
+    )
     result = service.execute_backtest(
         BacktestParams(
             strategy_sleeve=sleeve,
+            **({"asset_universe": asset_universe} if asset_universe else {}),
             start_date=start,
             end_date=end,
             starting_capital=args.capital,

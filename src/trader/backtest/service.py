@@ -30,6 +30,8 @@ from trader.backtest.sleeves import (
     CANDIDATE_PRESETS,
     FUNDING_INTERVALS_PER_DAY,
     cross_sectional_momentum_weights,
+    vol_cheap_strangle_signal,
+    vol_funding_call_debit_signal,
     vol_vrp_entry_signal,
 )
 from trader.strategy import regime
@@ -646,6 +648,7 @@ def _execute_options_candidate(
     closes: pd.DataFrame,
     intraday: dict[str, pd.DataFrame] | None,
     vol_index: pd.DataFrame | None,
+    funding: pd.DataFrame | None,
     available: list[str],
     tier: str,
     cost: CostModel,
@@ -665,20 +668,44 @@ def _execute_options_candidate(
         raise ValueError(
             f"no options data between {params.start_date} and {params.end_date}"
         )
-    min_dvol_pct = p["min_dvol_pct"]
-    max_vol_term_ratio = p["max_vol_term_ratio"]
-    signal = vol_vrp_entry_signal(
-        closes,
-        vol_index,
-        symbol=primary,
-        allowed_regimes=_regime_tuple(p["allowed_regimes"]),
-        min_dvol=float(p["min_dvol"]),
-        min_dvol_pct=None if min_dvol_pct is None else float(min_dvol_pct),
-        dvol_pct_lookback=int(p["dvol_pct_lookback"]),
-        max_vol_term_ratio=(
-            None if max_vol_term_ratio is None else float(max_vol_term_ratio)
-        ),
-    )
+    sleeve = params.strategy_sleeve
+    if sleeve == "vol_funding_call_debit":
+        if funding is None or primary not in funding.columns:
+            return _missing_data_result(params, f"funding has no {primary} column")
+        signal = vol_funding_call_debit_signal(
+            closes,
+            funding,
+            symbol=primary,
+            allowed_regimes=_regime_tuple(p["allowed_regimes"]),
+            funding_short=int(p["funding_short"]),
+            funding_lookback=int(p["funding_lookback"]),
+            max_funding_z=float(p["max_funding_z"]),
+        )
+    elif sleeve == "vol_cheap_strangle":
+        signal = vol_cheap_strangle_signal(
+            closes,
+            vol_index,
+            symbol=primary,
+            allowed_regimes=_regime_tuple(p["allowed_regimes"]),
+            max_dvol=float(p["max_dvol"]),
+            max_dvol_pct=float(p["max_dvol_pct"]),
+            dvol_pct_lookback=int(p["dvol_pct_lookback"]),
+        )
+    else:
+        min_dvol_pct = p["min_dvol_pct"]
+        max_vol_term_ratio = p["max_vol_term_ratio"]
+        signal = vol_vrp_entry_signal(
+            closes,
+            vol_index,
+            symbol=primary,
+            allowed_regimes=_regime_tuple(p["allowed_regimes"]),
+            min_dvol=float(p["min_dvol"]),
+            min_dvol_pct=None if min_dvol_pct is None else float(min_dvol_pct),
+            dvol_pct_lookback=int(p["dvol_pct_lookback"]),
+            max_vol_term_ratio=(
+                None if max_vol_term_ratio is None else float(max_vol_term_ratio)
+            ),
+        )
     spot_us = options_engine.us_session_close_prices(intraday[primary], closes[primary])
     if spot_us.loc[start : params.end_date].empty:
         return _missing_data_result(
@@ -938,6 +965,7 @@ def _execute_candidate(
                 closes,
                 intraday,
                 vol_index,
+                funding,
                 available,
                 tier,
                 cost,
@@ -1484,7 +1512,10 @@ def _compact(
 
     combined_core: dict[str, float] | None = None
     if params.combine_core:
-        combined_core = _combine_core(params, metric_result, weights_cache, oos_start)
+        # Blend full equity (including collateral_apy) for portfolio impact,
+        # while splits/regimes/gates stay strictly ex-yield on metric_result.
+        blend_target = result if options_payload is not None else metric_result
+        combined_core = _combine_core(params, blend_target, weights_cache, oos_start)
 
     gates = {
         "G1_OOS_SHARPE": ("PASS" if splits[oos_split]["sharpe"] >= 0.75 else "FAIL"),

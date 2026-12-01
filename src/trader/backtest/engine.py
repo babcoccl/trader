@@ -684,3 +684,145 @@ def run_intraday_flush_perp(
         nav_equity=equity,
         held_weights=weights,
     )
+
+
+def run_intraday_session_flow(
+    bars: dict[str, pd.DataFrame],
+    daily_signal: pd.DataFrame,
+    cost: CostModel,
+    *,
+    entry_hour_utc: int = 13,
+    exit_hour_utc: int = 21,
+    max_weight: float = 0.50,
+    weekdays_only: bool = True,
+) -> BacktestResult:
+    """US-session window perp sleeve: enter at ``entry_hour_utc``, flat by
+    ``exit_hour_utc`` every eligible day.
+
+    ``daily_signal`` holds signed targets in {-1, 0, +1} decided on data
+    ``<= D``; it is shifted one calendar day so day ``D``'s session reads
+    strictly ``<= D-1``. On each eligible UTC date (``day_of_week < 5``
+    when ``weekdays_only``) the sleeve opens at the ``open`` of the bar
+    ``hour == entry_hour_utc`` with per-symbol signed weight
+    ``(sig[s] / n_active) * max_weight`` and closes flat at the ``close``
+    of the bar ``hour == exit_hour_utc - 1``. Both fills pay
+    ``taker_fee + slippage``. Cash is the signed-units ledger used by
+    ``run_intraday_flush_perp``: an entry moves ``-side * notional - fee``
+    and an exit ``side * proceeds - fee``. Outside the session and on
+    weekends exposure is exactly 0.
+    """
+    idx = next(iter(bars.values())).index
+    sig = daily_signal.shift(1)
+    taker_rate = cost.taker_fee + cost.slippage
+    close_hour = exit_hour_utc - 1
+
+    cash = 1.0
+    positions: dict[str, dict[str, float]] = {}
+    equity = pd.Series(index=idx, dtype=float)
+    turnover = pd.Series(0.0, index=idx)
+    exposure = pd.Series(index=idx, dtype=float)
+    gross_exposure = pd.Series(index=idx, dtype=float)
+    trades: list[TradeFill] = []
+    weights_rows: dict[pd.Timestamp, dict[str, float]] = {}
+
+    for ts in idx:
+        day = ts.normalize()
+
+        # Session close: flat at the close of the ``close_hour`` bar, or at
+        # the close of the first later bar when that bar is missing.
+        if ts.hour >= close_hour:
+            for s, pos in list(positions.items()):
+                price = float(bars[s].loc[ts, "close"])
+                notional = pos["units"] * price
+                fee = notional * taker_rate
+                cash += pos["side"] * notional - fee
+                trades.append(
+                    TradeFill(
+                        date=ts,
+                        symbol=s,
+                        side="SELL" if pos["side"] > 0 else "BUY",
+                        size=pos["units"],
+                        price=price,
+                        pnl=(price - pos["basis"]) * pos["units"] * pos["side"],
+                        fee=fee,
+                        closing=True,
+                    )
+                )
+                turnover[ts] += notional
+                del positions[s]
+
+        # Session open at the entry bar's open.
+        if (
+            ts.hour == entry_hour_utc
+            and not positions
+            and day in sig.index
+            and (not weekdays_only or day.day_of_week < 5)
+        ):
+            row = sig.loc[day]
+            actives = [
+                (s, w)
+                for s in bars
+                if s in row
+                for w in (float(row[s]),)
+                if np.isfinite(w) and w != 0.0
+            ]
+            if actives:
+                e_mark = cash  # positions are empty by construction
+                n = len(actives)
+                for s, w in actives:
+                    side = 1.0 if w > 0 else -1.0
+                    notional = abs(w) / n * max_weight * e_mark
+                    if side > 0:
+                        notional = min(notional, cash)
+                    if notional <= 0:
+                        continue
+                    price = float(bars[s].loc[ts, "open"])
+                    fee = notional * taker_rate
+                    units = notional / price
+                    cash += -side * notional - fee
+                    positions[s] = {"units": units, "side": side, "basis": price}
+                    trades.append(
+                        TradeFill(
+                            date=ts,
+                            symbol=s,
+                            side="BUY" if side > 0 else "SELL",
+                            size=units,
+                            price=price,
+                            pnl=0.0,
+                            fee=fee,
+                            closing=False,
+                        )
+                    )
+                    turnover[ts] += notional
+
+        e_bar = cash + sum(
+            p["units"] * p["side"] * float(bars[s].loc[ts, "close"])
+            for s, p in positions.items()
+        )
+        equity[ts] = e_bar
+        gross = sum(
+            abs(p["units"] * float(bars[s].loc[ts, "close"]))
+            for s, p in positions.items()
+        )
+        exposure[ts] = (e_bar - cash) / e_bar if e_bar else np.nan
+        gross_exposure[ts] = gross / e_bar if e_bar else np.nan
+        weights_rows[ts] = {
+            s: (
+                p["units"] * p["side"] * float(bars[s].loc[ts, "close"]) / e_bar
+                if (p := positions.get(s)) is not None and e_bar
+                else 0.0
+            )
+            for s in bars
+        }
+
+    weights = pd.DataFrame.from_dict(weights_rows, orient="index").fillna(0.0)
+    return BacktestResult(
+        equity=equity,
+        weights=weights,
+        turnover=turnover / equity,
+        exposure=exposure,
+        gross_exposure=gross_exposure,
+        trades=trades,
+        nav_equity=equity,
+        held_weights=weights,
+    )

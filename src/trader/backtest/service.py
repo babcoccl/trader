@@ -635,10 +635,15 @@ def _execute_candidate(
                 result.equity * (1 + apy * (1.0 - gross).clip(lower=0.0)).cumprod()
             )
     else:
-        bars = _resample(intraday or {}, str(p["bar_tf"]))
+        # session_flow always runs on raw 1h bars, never the 4h resample.
+        raw = (
+            intraday or {}
+            if sleeve == "intraday_session_flow"
+            else _resample(intraday or {}, str(p["bar_tf"]))
+        )
         bars = {
             s: f.loc[params.start_date : params.end_date]
-            for s, f in bars.items()
+            for s, f in raw.items()
             if s in [f"{a}-USD" for a in ("BTC", "ETH")]
         }
         bars = {s: f for s, f in bars.items() if not f.empty}
@@ -647,8 +652,35 @@ def _execute_candidate(
                 params,
                 f"no intraday bars between {params.start_date} and {params.end_date}",
             )
-        bars_per_day = {"1h": 24, "4h": 6}[str(p["bar_tf"])]
-        if sleeve == "intraday_flush_perp":
+        bars_per_day = {"1h": 24, "4h": 6}[str(p.get("bar_tf", "1h"))]
+        if sleeve == "intraday_session_flow":
+            bars = {s: f for s, f in bars.items() if s in set(params.asset_universe)}
+            if not bars:
+                return _missing_data_result(
+                    params,
+                    f"no intraday bars for {params.asset_universe} between "
+                    f"{params.start_date} and {params.end_date}",
+                )
+            from trader.backtest.sleeves import session_flow_signal
+
+            signal = session_flow_signal(
+                closes,
+                external_df,
+                mode=cast(Any, str(p["mode"])),
+                z_threshold=float(p["z_threshold"]),
+                allow_short=_as_bool(p["allow_short"]),
+                regime_filter=str(p["regime_filter"]),
+            )
+            result = engine.run_intraday_session_flow(
+                bars,
+                signal,
+                cost,
+                entry_hour_utc=int(p["entry_hour_utc"]),
+                exit_hour_utc=int(p["exit_hour_utc"]),
+                max_weight=float(p["max_weight"]),
+                weekdays_only=_as_bool(p["weekdays_only"]),
+            )
+        elif sleeve == "intraday_flush_perp":
             bars = {s: f for s, f in bars.items() if s in set(params.asset_universe)}
             if not bars:
                 return _missing_data_result(

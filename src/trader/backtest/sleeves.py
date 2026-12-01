@@ -6,7 +6,7 @@ backtester and the daily cycle call the exact same function; they are
 re-exported here unchanged.
 """
 
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -350,6 +350,83 @@ def regime_composite_weights(
     return w
 
 
+def session_flow_signal(
+    closes: pd.DataFrame,
+    external: pd.DataFrame,
+    *,
+    mode: Literal["unconditional_long", "premium_cond", "etf_flow_cond"] = (
+        "premium_cond"
+    ),
+    z_threshold: float = 0.5,
+    allow_short: bool = True,
+    regime_filter: str = "all",
+) -> pd.DataFrame:
+    """Daily signed US-session target weights in {-1, 0, +1} per symbol.
+
+    Pure and causal: row ``D`` uses only data ``<= D``; the intraday engine
+    applies ``shift(1)`` so day ``D``'s session reads strictly ``<= D-1``.
+    ``premium_cond`` longs when the Coinbase premium z-score (3d smoothed,
+    30d window — the ``coinbase_premium_z`` factor formula, inlined to keep
+    this module import-free of ``factors``) reaches ``z_threshold`` and
+    shorts its mirror when ``allow_short``; ``etf_flow_cond`` does the same
+    on the 5d ETF flow streak z-score; ``unconditional_long`` is +1 on
+    every regime-eligible day. ``regime_filter`` is one of ``all``,
+    ``uptrend``, ``mixed``, ``downtrend``, ``non_uptrend``.
+    """
+    if mode not in ("unconditional_long", "premium_cond", "etf_flow_cond"):
+        raise ValueError(f"unknown mode {mode!r}")
+    allowed = {
+        "all": ("uptrend", "mixed", "downtrend"),
+        "uptrend": ("uptrend",),
+        "mixed": ("mixed",),
+        "downtrend": ("downtrend",),
+        "non_uptrend": ("mixed", "downtrend"),
+    }
+    if regime_filter not in allowed:
+        raise ValueError(f"unknown regime_filter {regime_filter!r}")
+
+    labels = rules_on(regime_anchor(closes)).map(regime.trend)
+    eligible = labels.isin(allowed[regime_filter])
+
+    w = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
+    for col in closes.columns:
+        base = col.split("-")[0].lower()
+        if mode == "unconditional_long":
+            z = pd.Series(np.nan, index=closes.index)
+        elif mode == "premium_cond":
+            ext_col = f"cb_{base}_close"
+            if ext_col not in external.columns:
+                continue
+            prem = (external[ext_col].astype(float) - closes[col]) / closes[col]
+            sm = prem.rolling(3, min_periods=1).mean()
+            z = (sm - sm.rolling(30, min_periods=3).mean()) / sm.rolling(
+                30, min_periods=2
+            ).std()
+        else:
+            ext_col = f"{base}_etf_flow_musd"
+            if ext_col not in external.columns:
+                continue
+            ext = external[ext_col].astype(float)
+            first = ext.first_valid_index()
+            if first is None:
+                continue
+            flow = ext.fillna(0.0)
+            flow[flow.index < first] = np.nan
+            z = (
+                flow.rolling(5, min_periods=1).sum()
+                / flow.rolling(30, min_periods=5).std()
+            )
+        sig = pd.Series(0.0, index=closes.index)
+        sig[z >= z_threshold] = 1.0
+        if allow_short:
+            sig[z <= -z_threshold] = -1.0
+        if mode == "unconditional_long":
+            sig[:] = 1.0
+        w[col] = sig
+    w[~eligible] = 0.0
+    return w
+
+
 # Preset metadata exposed to the API/UI: default params plus UI bounds.
 # ``requires`` names the extra datasets a preset needs beyond daily OHLCV.
 CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
@@ -448,6 +525,36 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "stop_atr_mult": [1.0, 4.0],
             "max_hold_hours": [24, 48],
             "regime_filter": ["all", "non_uptrend", "mixed", "downtrend"],
+        },
+    },
+    "intraday_session_flow": {
+        "label": "US session-flow / ETF-window (perp)",
+        "kind": "intraday",
+        "requires": ["intraday", "external_factors"],
+        "default_fee_tier": "adv2_fut",
+        "defaults": {
+            "mode": "premium_cond",
+            "z_threshold": 0.5,
+            "allow_short": True,
+            "regime_filter": "all",
+            "entry_hour_utc": 13,
+            "exit_hour_utc": 21,
+            "max_weight": 0.50,
+            "weekdays_only": True,
+        },
+        "bounds": {
+            "mode": ["unconditional_long", "premium_cond", "etf_flow_cond"],
+            "z_threshold": [0.0, 3.0],
+            "regime_filter": [
+                "all",
+                "uptrend",
+                "mixed",
+                "downtrend",
+                "non_uptrend",
+            ],
+            "entry_hour_utc": [0, 23],
+            "exit_hour_utc": [1, 24],
+            "max_weight": [0.0, 1.0],
         },
     },
     "coinbase_premium": {

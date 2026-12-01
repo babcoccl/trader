@@ -713,6 +713,7 @@ def _execute_candidate(
         combined=combined,
         tier=tier,
         data_status="ok",
+        weights_cache=weights_cache,
     )
 
 
@@ -862,6 +863,7 @@ def _compact(
     combined: tuple[pd.Series, engine.BacktestResult] | None,
     tier: str,
     data_status: str,
+    weights_cache: _WeightsCache | None = None,
 ) -> dict[str, Any]:
     equity = result.equity
     splits = {
@@ -921,12 +923,25 @@ def _compact(
     }
 
     asset_contrib: dict[str, float] = {}
-    if closes is not None:
+    if len(equity) > 1:
         tot = float(equity.iloc[-1] / equity.iloc[0] - 1) or 1.0
-        tgt = result.weights.shift(1).fillna(0.0)
-        for s in closes.columns:
-            r = closes[s].pct_change().fillna(0.0).reindex(equity.index).fillna(0.0)
-            asset_contrib[s.split("-")[0]] = round(float((tgt[s] * r).sum()) / tot, 6)
+        if closes is not None and opens is not None:
+            tgt = result.weights.shift(1).fillna(0.0)
+            for s in closes.columns:
+                if s not in tgt.columns:
+                    continue
+                r = closes[s].pct_change().fillna(0.0).reindex(equity.index).fillna(0.0)
+                asset_contrib[s.split("-")[0]] = round(
+                    float((tgt[s] * r).sum()) / tot, 6
+                )
+        elif opens is None:
+            # Intraday: same-day round trips never appear in midnight
+            # weights, so attribute realized net PnL per symbol instead.
+            for s in sorted({t["symbol"] for t in result.trades}):
+                net = sum(
+                    t["pnl"] - t["fee"] for t in result.trades if t["symbol"] == s
+                )
+                asset_contrib[s.split("-")[0]] = round(float(net) / tot, 6)
 
     gates = {
         "G1_OOS_SHARPE": (
@@ -1038,7 +1053,7 @@ def _compact(
         compact["combined"] = combo_stats
 
     if params.combine_core:
-        combined_core = _combine_core(params, result)
+        combined_core = _combine_core(params, result, weights_cache)
         if combined_core is not None:
             compact["combined_core"] = combined_core
 
@@ -1046,52 +1061,91 @@ def _compact(
 
 
 def _combine_core(
-    params: BacktestParams, result: engine.BacktestResult
+    params: BacktestParams,
+    result: engine.BacktestResult,
+    weights_cache: _WeightsCache | None = None,
 ) -> dict[str, float] | None:
     """Core-satellite blend against the locked-in regime_composite baseline.
 
     Reruns the paper core (regime_composite on BTC/ETH, adv2_spot maker,
     mixed_mode=dip, downtrend_mode=cash, idle_cash_apy=4%) over the
     candidate's window, aligns both curves on shared OOS daily closes and
-    blends daily returns ``w * r_core + (1 - w) * r_alt``.
+    blends daily returns ``w * r_core + (1 - w) * r_alt``. Only the weights
+    and equity are needed, so the core leg runs ``engine.run_weights``
+    directly — no report, trade log or placebo pass — and shares the
+    sweep's ``weights_cache`` so each tier reuses the same core weights.
     """
+    from trader.backtest.costs import tier_cost_model
+
     idx0 = result.equity.index
     if len(idx0) == 0:
         return None
-    try:
-        core = _execute_candidate(
-            params.model_copy(
-                update={
-                    "strategy_sleeve": "regime_composite",
-                    "asset_universe": ["BTC-USD", "ETH-USD"],
-                    "start_date": str(idx0[0].date()),
-                    "end_date": str(idx0[-1].date()),
-                    "fee_tier": "adv2_spot",
-                    "execution_mode": "maker",
-                    "extra_params": {},
-                    "params": {
-                        "rule_set": "50_200",
-                        "vol_target": 0.40,
-                        "rebalance_band": 0.20,
-                        "mixed_mode": "dip",
-                        "downtrend_mode": "cash",
-                        "idle_cash_apy": 0.04,
-                    },
-                    "combine_trend": False,
-                    "combine_core": False,
-                    "include_series": True,
-                }
-            )
-        )
-    except ValueError:
-        # Intraday bars can extend past the daily fixture's coverage: the
-        # core leg then has no prices and the blend is skipped, keeping the
-        # standalone result.
+
+    opens, closes = engine.load_fixture(str(FIXTURE))
+    cols = [s for s in ("BTC-USD", "ETH-USD") if s in closes.columns]
+    if not cols:
         return None
-    core_eq = pd.Series(
-        {pd.Timestamp(pt.timestamp): float(pt.equity) for pt in core.timeseries_data},
-        dtype=float,
-    ).sort_index()
+    closes, opens = closes[cols], opens[cols]
+    has_price = closes.notna().any(axis=1)
+    valid = closes.index[has_price]
+    if valid.empty:
+        return None
+    # Intraday bars can extend past the daily fixture's coverage: clamp
+    # the core window to the overlap and skip the blend when it is empty.
+    start = max(idx0[0].date(), valid[0].date())
+    end = min(idx0[-1].date(), valid[-1].date())
+    if start >= end:
+        return None
+    closes, opens = closes[has_price], opens[has_price]
+
+    p = {
+        **CANDIDATE_PRESETS["regime_composite"]["defaults"],
+        "rule_set": "50_200",
+        "vol_target": 0.40,
+        "rebalance_band": 0.20,
+        "mixed_mode": "dip",
+        "downtrend_mode": "cash",
+        "idle_cash_apy": 0.04,
+    }
+    # Same cache-key shape as _execute_candidate so a sweep's shared
+    # weights cache serves the core leg too (band is excluded from it).
+    key_params = {k: v for k, v in p.items() if k != "rebalance_band"}
+    cache_key = (
+        "regime_composite",
+        json.dumps(key_params, sort_keys=True, default=str),
+        tuple(cols),
+    )
+    if weights_cache is not None and cache_key in weights_cache:
+        weights, _ = weights_cache[cache_key]
+    else:
+        funding = load_funding(FUNDING_CSV)
+        funding_df = funding if funding is not None else pd.DataFrame()
+        weights, _ = _candidate_weights(
+            "regime_composite", p, closes, funding_df, pd.DataFrame()
+        )
+        if weights_cache is not None:
+            weights_cache[cache_key] = (weights, None)
+
+    core_res = engine.run_weights(
+        opens,
+        closes,
+        weights,
+        tier_cost_model("adv2_spot", "maker"),
+        band=float(p["rebalance_band"]),
+        start=start.isoformat(),
+        end=end.isoformat(),
+    )
+    # Same idle-cash yield fold as _execute_candidate.
+    apy = float(p["idle_cash_apy"]) / engine.ANN
+    gross = (
+        core_res.gross_exposure
+        if core_res.gross_exposure is not None
+        else core_res.exposure.abs()
+    )
+    core_res.equity = (
+        core_res.equity * (1 + apy * (1.0 - gross).clip(lower=0.0)).cumprod()
+    )
+    core_eq = core_res.equity
     if core_eq.empty:
         return None
 
@@ -1108,7 +1162,7 @@ def _combine_core(
     r_alt = cand.pct_change()
     # Seed each series' first return against its starting equity so a run
     # starting out-of-sample keeps its opening day's P&L in the blend.
-    r_core.iloc[0] = core_eq.iloc[0] / float(params.starting_capital) - 1.0
+    r_core.iloc[0] = core_eq.iloc[0] - 1.0
     r_alt.iloc[0] = cand.iloc[0] - 1.0
     rr = pd.concat([r_core, r_alt], axis=1, keys=["core", "alt"]).loc[idx].dropna()
     if rr.empty:
@@ -1219,8 +1273,11 @@ def _wrap_result(
     combined: tuple[pd.Series, engine.BacktestResult] | None,
     tier: str,
     data_status: str,
+    weights_cache: _WeightsCache | None = None,
 ) -> BacktestResult:
-    compact = _compact(params, result, opens, closes, combined, tier, data_status)
+    compact = _compact(
+        params, result, opens, closes, combined, tier, data_status, weights_cache
+    )
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)
     years = _elapsed_years(equity.index)

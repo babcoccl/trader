@@ -164,6 +164,90 @@ def test_combine_core_blend() -> None:
     assert cc["calmar_delta"] == pytest.approx(cc["oos_calmar"] - cc["core_oos_calmar"])
 
 
+def test_intraday_asset_contrib_same_day_trade() -> None:
+    """A round trip inside one day contributes via realized net PnL."""
+    idx = pd.date_range("2024-01-01", periods=48, freq="h")
+    equity = pd.Series(1.0, index=idx)
+    equity.iloc[-1] = 1.02  # total return 2%
+    res = engine.BacktestResult(
+        equity=equity,
+        weights=pd.DataFrame(0.0, index=idx, columns=["BTC-USD", "ETH-USD"]),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+        trades=[
+            {
+                "date": pd.Timestamp("2024-01-02 04:00"),
+                "symbol": "BTC-USD",
+                "side": "BUY",
+                "size": 1.0,
+                "price": 100.0,
+                "pnl": 0.0,
+                "fee": 0.0005,
+            },
+            {
+                "date": pd.Timestamp("2024-01-02 12:00"),
+                "symbol": "BTC-USD",
+                "side": "SELL",
+                "size": 1.0,
+                "price": 101.0,
+                "pnl": 0.01,
+                "fee": 0.0005,
+            },
+        ],
+    )
+    _, dcloses = engine.load_fixture(str(service.FIXTURE))
+    compact = service._compact(
+        _params(strategy_sleeve="intraday_flush_mr", params={}),
+        res,
+        opens=None,
+        closes=dcloses[["BTC-USD", "ETH-USD"]].dropna(),
+        combined=None,
+        tier="adv2_spot",
+        data_status="ok",
+    )
+    # Net PnL 0.009 on a 2% total return -> 45% attribution; the trade is
+    # flat at every midnight weight so the daily formula would give 0.
+    assert compact["asset_contrib"] == {"BTC": pytest.approx(0.45)}
+
+
+def test_combine_core_reuses_cache_and_propagates_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_combine_core caches core weights and lets ValueErrors through."""
+    idx = pd.date_range("2024-06-01", periods=40, freq="D")
+    equity = pd.Series(np.linspace(1.0, 1.1, len(idx)), index=idx)
+    res = engine.BacktestResult(
+        equity=equity,
+        weights=pd.DataFrame(0.0, index=idx, columns=["BTC-USD"]),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+        trades=[],
+    )
+
+    calls = 0
+    real_weights = service._candidate_weights
+
+    def counting(*a, **k):
+        nonlocal calls
+        calls += 1
+        return real_weights(*a, **k)
+
+    monkeypatch.setattr(service, "_candidate_weights", counting)
+    cache: service._WeightsCache = {}
+    p = _params()
+    first = service._combine_core(p, res, cache)
+    second = service._combine_core(p, res, cache)
+    assert calls == 1
+    assert first is not None and second == first
+
+    def boom(*a, **k):
+        raise ValueError("unexpected validation failure")
+
+    monkeypatch.setattr(engine, "run_weights", boom)
+    with pytest.raises(ValueError, match="unexpected validation failure"):
+        service._combine_core(p, res, {})
+
+
 def test_regime_composite_baseline_unchanged() -> None:
     """Locked-in baseline keeps its pre-PR OOS metrics."""
     res = service.execute_backtest(

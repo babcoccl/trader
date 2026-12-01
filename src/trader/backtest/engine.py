@@ -692,13 +692,16 @@ def run_intraday_vol_breakout_perp(
     funding_daily: pd.DataFrame | None = None,
     *,
     entry_mode: Literal["intrabar_stop", "close_confirm"] = "intrabar_stop",
+    exit_mode: Literal["fixed_tp", "trailing_stop"] = "fixed_tp",
     allow_short: bool = True,
     atr_period: int = 14,
     entry_atr_mult: float = 2.5,
     target_atr_mult: float = 2.0,
     stop_atr_mult: float = 1.0,
+    trail_atr_mult: float = 1.5,
     max_hold_bars: int = 6,
     max_weight: float = 0.25,
+    risk_per_trade: float | None = None,
     entry_slippage_bps: float = 5.0,
     bars_per_day: int = 6,
     daily_gate: pd.Series | None = None,
@@ -715,15 +718,19 @@ def run_intraday_vol_breakout_perp(
 
     Exits on subsequent bars check worst-case priority: (1) stop-loss
     (``taker_fee + slippage``), (2) resting maker TP limit with 5 bps
-    trade-through (``maker_fee``), (3) timeout at ``max_hold_bars``
-    (``taker_fee + slippage``).
+    trade-through (``maker_fee``, ``exit_mode == "fixed_tp"`` only),
+    (3) timeout at ``max_hold_bars`` (``taker_fee + slippage``). When
+    ``exit_mode == "trailing_stop"``, the stop ratchets causally after bar
+    ``i``'s exit check using bar ``i``'s high/low and ATR.
     """
     if entry_mode not in ("intrabar_stop", "close_confirm"):
         raise ValueError(f"unknown entry_mode {entry_mode!r}")
+    if exit_mode not in ("fixed_tp", "trailing_stop"):
+        raise ValueError(f"unknown exit_mode {exit_mode!r}")
 
     slip = entry_slippage_bps / 10_000
     tt = 5.0 / 10_000
-    idx = next(iter(bars.values())).index
+    idx = pd.DatetimeIndex(sorted({ts for f in bars.values() for ts in f.index}))
     atr = {s: _atr(bars[s], atr_period) for s in bars}
     taker_rate = cost.taker_fee + cost.slippage
 
@@ -775,19 +782,38 @@ def run_intraday_vol_breakout_perp(
         del positions[s]
         return side * notional - fee, notional
 
+    def _ratchet_stop(
+        s: str, pos: dict[str, float], bar: pd.Series, ts: pd.Timestamp
+    ) -> None:
+        atr_now = atr[s].loc[ts]
+        atr_val = float(atr_now) if pd.notna(atr_now) else pos["atr_prev"]
+        if pos["side"] > 0:
+            pos["stop"] = max(
+                pos["stop"], float(bar["high"]) - trail_atr_mult * atr_val
+            )
+        else:
+            pos["stop"] = min(pos["stop"], float(bar["low"]) + trail_atr_mult * atr_val)
+
     prev: dict[str, pd.Series] = {}
+    prev_atr: dict[str, float] = {}
     weights_rows: dict[pd.Timestamp, dict[str, float]] = {}
     for i, ts in enumerate(idx):
         exited_symbols: set[str] = set()
         for s, pos in list(positions.items()):
+            if ts not in bars[s].index:
+                continue
             bar = bars[s].loc[ts]
             held = i - int(pos["i"])
             if pos["side"] > 0:
                 stop_hit = bool(bar["low"] <= pos["stop"])
-                tp_hit = bool(bar["high"] >= pos["tp"] * (1 + tt))
+                tp_hit = exit_mode == "fixed_tp" and bool(
+                    bar["high"] >= pos["tp"] * (1 + tt)
+                )
             else:
                 stop_hit = bool(bar["high"] >= pos["stop"])
-                tp_hit = bool(bar["low"] <= pos["tp"] * (1 - tt))
+                tp_hit = exit_mode == "fixed_tp" and bool(
+                    bar["low"] <= pos["tp"] * (1 - tt)
+                )
             if stop_hit:
                 delta, exited = _close(ts, s, pos, pos["stop"], taker_rate)
             elif tp_hit:
@@ -795,26 +821,31 @@ def run_intraday_vol_breakout_perp(
             elif held >= max_hold_bars:
                 delta, exited = _close(ts, s, pos, float(bar["close"]), taker_rate)
             else:
+                if exit_mode == "trailing_stop":
+                    _ratchet_stop(s, pos, bar, ts)
                 continue
             cash += delta
             turnover[ts] += exited
             exited_symbols.add(s)
 
         e_prev = cash + sum(
-            p["units"] * p["side"] * float(prev[s2]["close"])
-            for s2, p in positions.items()
-            if s2 in prev
+            p["units"] * p["side"] * p["mark"] for p in positions.values()
         )
         for s in bars:
-            if s in positions or s in exited_symbols or s not in prev:
+            if (
+                s in positions
+                or s in exited_symbols
+                or s not in prev
+                or ts not in bars[s].index
+            ):
                 continue
-            atr_prev = atr[s].iloc[i - 1]
-            if pd.isna(atr_prev) or not _gated(ts):
+            atr_prev = prev_atr[s]
+            if not np.isfinite(atr_prev) or not _gated(ts):
                 continue
             bar = bars[s].loc[ts]
             prev_close = float(prev[s]["close"])
-            long_trigger = prev_close + entry_atr_mult * float(atr_prev)
-            short_trigger = prev_close - entry_atr_mult * float(atr_prev)
+            long_trigger = prev_close + entry_atr_mult * atr_prev
+            short_trigger = prev_close - entry_atr_mult * atr_prev
             long_eligible = True
             short_eligible = allow_short
 
@@ -849,7 +880,14 @@ def run_intraday_vol_breakout_perp(
                 side = 1.0 if long_touched else -1.0
                 fill = float(bar["close"]) * (1 + side * slip)
 
-            notional = max_weight * e_prev
+            if risk_per_trade is not None:
+                stop_dist_pct = (stop_atr_mult * atr_prev) / fill
+                notional = min(
+                    max_weight * e_prev,
+                    (risk_per_trade * e_prev) / max(stop_dist_pct, 1e-6),
+                )
+            else:
+                notional = max_weight * e_prev
             if side > 0:
                 notional = min(notional, cash)
             if notional <= 0:
@@ -861,8 +899,10 @@ def run_intraday_vol_breakout_perp(
                 "units": units,
                 "side": side,
                 "basis": fill,
-                "tp": fill + side * target_atr_mult * float(atr_prev),
-                "stop": fill - side * stop_atr_mult * float(atr_prev),
+                "mark": float(bar["close"]),
+                "tp": fill + side * target_atr_mult * atr_prev,
+                "stop": fill - side * stop_atr_mult * atr_prev,
+                "atr_prev": atr_prev,
                 "i": float(i),
             }
             trades.append(
@@ -889,35 +929,39 @@ def run_intraday_vol_breakout_perp(
                     delta, exited = _close(ts, s, pos, pos["stop"], taker_rate)
                     cash += delta
                     turnover[ts] += exited
+            if exit_mode == "trailing_stop" and s in positions:
+                _ratchet_stop(s, positions[s], bar, ts)
 
         for s, pos in positions.items():
+            if ts in bars[s].index:
+                pos["mark"] = float(bars[s].loc[ts, "close"])
+            else:
+                continue
             rate = _funding(ts, s)
             if rate:
-                signed_notional = (
-                    pos["units"] * float(bars[s].loc[ts, "close"]) * pos["side"]
-                )
+                signed_notional = pos["units"] * pos["mark"] * pos["side"]
                 cash -= signed_notional * rate * 3.0 / bars_per_day
 
         e_bar = cash + sum(
-            p["units"] * p["side"] * float(bars[s].loc[ts, "close"])
-            for s, p in positions.items()
+            p["units"] * p["side"] * p["mark"] for p in positions.values()
         )
         equity[ts] = e_bar
-        gross = sum(
-            abs(p["units"] * float(bars[s].loc[ts, "close"]))
-            for s, p in positions.items()
-        )
+        gross = sum(abs(p["units"] * p["mark"]) for p in positions.values())
         exposure[ts] = (e_bar - cash) / e_bar if e_bar else np.nan
         gross_exposure[ts] = gross / e_bar if e_bar else np.nan
         weights_rows[ts] = {
             s: (
-                p["units"] * p["side"] * float(bars[s].loc[ts, "close"]) / e_bar
+                p["units"] * p["side"] * p["mark"] / e_bar
                 if (p := positions.get(s)) is not None and e_bar
                 else 0.0
             )
             for s in bars
         }
-        prev = {s: bars[s].loc[ts] for s in bars}
+        for s in bars:
+            if ts in bars[s].index:
+                prev[s] = bars[s].loc[ts]
+                v = atr[s].loc[ts]
+                prev_atr[s] = float(v) if pd.notna(v) else math.nan
 
     weights = pd.DataFrame.from_dict(weights_rows, orient="index").fillna(0.0)
     return BacktestResult(

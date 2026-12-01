@@ -303,6 +303,49 @@ def vol_vrp_entry_signal(
     return ok.fillna(False).astype(bool)
 
 
+def vol_funding_call_debit_signal(
+    closes: pd.DataFrame,
+    funding: pd.DataFrame,
+    *,
+    symbol: str = "ETH-USD",
+    allowed_regimes: tuple[str, ...] = ("downtrend",),
+    funding_short: int = 3,
+    funding_lookback: int = 30,
+    max_funding_z: float = -1.5,
+) -> pd.Series:
+    """Causal downtrend + extreme negative funding gate for call debit spreads."""
+    labels = rules_on(regime_anchor(closes)).map(regime.trend)
+    ok = labels.isin(allowed_regimes)
+    if symbol not in funding.columns:
+        return pd.Series(False, index=closes.index, dtype=bool)
+    f = funding[symbol].reindex(closes.index).astype(float)
+    z = (
+        f.rolling(funding_short, min_periods=1).mean()
+        - f.rolling(funding_lookback, min_periods=funding_short).mean()
+    ) / f.rolling(funding_lookback, min_periods=2).std()
+    ok &= z <= max_funding_z
+    return ok.fillna(False).astype(bool)
+
+
+def vol_cheap_strangle_signal(
+    closes: pd.DataFrame,
+    dvol: pd.DataFrame,
+    *,
+    symbol: str = "BTC-USD",
+    allowed_regimes: tuple[str, ...] = ("mixed",),
+    max_dvol: float = 0.60,
+    max_dvol_pct: float = 0.25,
+    dvol_pct_lookback: int = 252,
+) -> pd.Series:
+    """Causal cheap-IV gate for long strangles (complement to vol_vrp_condor)."""
+    labels = rules_on(regime_anchor(closes)).map(regime.trend)
+    ok = labels.isin(allowed_regimes)
+    dvol_col = dvol[f"{symbol}_dvol_close"].reindex(closes.index).astype(float)
+    pct = dvol_col.rolling(dvol_pct_lookback, min_periods=30).rank(pct=True)
+    ok &= (dvol_col <= max_dvol) & (pct <= max_dvol_pct)
+    return ok.fillna(False).astype(bool)
+
+
 def regime_composite_weights(
     closes: pd.DataFrame,
     funding: pd.DataFrame | None = None,
@@ -697,6 +740,62 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "min_dvol_pct": [0.0, 0.90],
             "dvol_pct_lookback": [60, 504],
             "max_vol_term_ratio": [0.90, 1.50],
+            "collateral_apy": [0.0, 0.05],
+        },
+    },
+    "vol_funding_call_debit": {
+        "label": "Downtrend negative-funding call debit (options)",
+        "kind": "options",
+        "requires": ["intraday", "vol_index", "funding"],
+        "defaults": {
+            "structure": "call_debit",
+            "dte_days": 7,
+            "short_delta": 0.35,
+            "wing_delta": 0.15,
+            "max_loss_pct": 0.02,
+            "take_profit_pct": 1.0,
+            "allowed_regimes": "downtrend",
+            "funding_short": 3,
+            "funding_lookback": 30,
+            "max_funding_z": -1.5,
+            "spread_pct": 0.06,
+            "collateral_apy": 0.0,
+        },
+        "bounds": {
+            "structure": ["call_debit", "put_debit", "long_strangle"],
+            "dte_days": [7, 14],
+            "short_delta": [0.20, 0.50],
+            "wing_delta": [0.05, 0.25],
+            "max_loss_pct": [0.01, 0.05],
+            "max_funding_z": [-3.0, 0.0],
+            "collateral_apy": [0.0, 0.05],
+        },
+    },
+    "vol_cheap_strangle": {
+        "label": "Mixed-regime cheap-IV long strangle (options)",
+        "kind": "options",
+        "requires": ["intraday", "vol_index"],
+        "defaults": {
+            "structure": "long_strangle",
+            "dte_days": 14,
+            "short_delta": 0.25,
+            "wing_delta": 0.10,
+            "max_loss_pct": 0.02,
+            "take_profit_pct": 1.0,
+            "allowed_regimes": "mixed",
+            "max_dvol": 0.60,
+            "max_dvol_pct": 0.25,
+            "dvol_pct_lookback": 252,
+            "spread_pct": 0.06,
+            "collateral_apy": 0.0,
+        },
+        "bounds": {
+            "structure": ["long_strangle", "call_debit", "put_debit"],
+            "dte_days": [7, 21],
+            "short_delta": [0.15, 0.40],
+            "max_loss_pct": [0.01, 0.05],
+            "max_dvol": [0.35, 1.00],
+            "max_dvol_pct": [0.10, 0.50],
             "collateral_apy": [0.0, 0.05],
         },
     },

@@ -7,7 +7,7 @@ trading band, with ``taker_fee + slippage`` charged on traded notional.
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, cast
 
 import numpy as np
 import pandas as pd
@@ -435,4 +435,234 @@ def run_intraday_flush_mr(
         gross_exposure=exposure,
         trades=trades,
         nav_equity=equity,
+    )
+
+
+def run_intraday_flush_perp(
+    bars: dict[str, pd.DataFrame],
+    cost: CostModel,
+    funding_daily: pd.DataFrame | None = None,
+    *,
+    allow_short: bool = True,
+    atr_period: int = 14,
+    entry_atr_mult: float = 2.5,
+    target_atr_mult: float = 1.0,
+    stop_atr_mult: float = 2.0,
+    max_hold_bars: int = 6,
+    crash_veto_24h: float = -0.12,
+    pump_veto_24h: float = 0.12,
+    max_weight: float = 0.25,
+    trade_through_bps: float = 5.0,
+    bars_per_day: int = 6,
+    daily_gate: pd.Series | None = None,
+) -> BacktestResult:
+    """Bidirectional flush/squeeze mean-reversion on perp fees.
+
+    Same causal structure as ``run_intraday_flush_mr`` but two-sided:
+    a resting long at ``prev_close - entry_atr_mult * ATR`` (vetoed when
+    ``ret_24h < crash_veto_24h``) and a resting short at
+    ``prev_close + entry_atr_mult * ATR`` (vetoed when
+    ``ret_24h > pump_veto_24h``). A bar touching both limits is skipped —
+    the intrabar direction is ambiguous. Exits check worst-case first:
+    stop-loss (taker, checked on the entry bar too), then maker
+    take-profit (never on the entry bar), then a taker close at
+    ``max_hold_bars``. ``daily_gate`` is a daily boolean: entries are
+    allowed only when it is True on ``ts.normalize() - 1 day``.
+
+    Cash is a signed-units ledger (``units * side`` shares): an entry
+    moves ``-side * notional - fee`` and an exit ``side * proceeds - fee``,
+    so each fill costs exactly ``fee`` of equity on both sides. Funding
+    accrues per open bar as ``-signed_notional * rate_8h * 3.0 /
+    bars_per_day`` into cash, where ``rate_8h`` is the funding_daily
+    value on the prior UTC day: positive rates pay shorts, charge longs.
+    """
+    tt = trade_through_bps / 10_000
+    idx = next(iter(bars.values())).index
+    atr = {s: _atr(bars[s], atr_period) for s in bars}
+    lookback = bars_per_day
+    taker_rate = cost.taker_fee + cost.slippage
+
+    cash = 1.0
+    positions: dict[str, dict[str, float]] = {}
+    equity = pd.Series(index=idx, dtype=float)
+    turnover = pd.Series(0.0, index=idx)
+    exposure = pd.Series(index=idx, dtype=float)
+    gross_exposure = pd.Series(index=idx, dtype=float)
+    trades: list[TradeFill] = []
+
+    def _funding(ts: pd.Timestamp, s: str) -> float:
+        if funding_daily is None or s not in funding_daily.columns:
+            return 0.0
+        d = ts.normalize() - pd.Timedelta(days=1)
+        if d in funding_daily.index:
+            v = float(cast(float, funding_daily.at[d, s]))
+            return v if np.isfinite(v) else 0.0
+        return 0.0
+
+    def _gated(ts: pd.Timestamp) -> bool:
+        if daily_gate is None:
+            return True
+        d = ts.normalize() - pd.Timedelta(days=1)
+        return bool(daily_gate.get(d, False))
+
+    def _close(
+        ts: pd.Timestamp,
+        s: str,
+        pos: dict[str, float],
+        price: float,
+        fee_rate: float,
+    ) -> tuple[float, float]:
+        """Book the exit fill; return (cash delta, exit notional)."""
+        side = pos["side"]
+        notional = pos["units"] * price
+        fee = notional * fee_rate
+        trades.append(
+            TradeFill(
+                date=ts,
+                symbol=s,
+                side="SELL" if side > 0 else "BUY",
+                size=pos["units"],
+                price=price,
+                pnl=(price - pos["basis"]) * pos["units"] * side,
+                fee=fee,
+            )
+        )
+        del positions[s]
+        return side * notional - fee, notional
+
+    prev: dict[str, pd.Series] = {}
+    weights_rows: dict[pd.Timestamp, dict[str, float]] = {}
+    for i, ts in enumerate(idx):
+        # Exits for positions entered on earlier bars: stop, TP, timeout.
+        for s, pos in list(positions.items()):
+            bar = bars[s].loc[ts]
+            held = i - int(pos["i"])
+            if pos["side"] > 0:
+                stop_hit = bool(bar["low"] <= pos["stop"])
+                tp_hit = bool(bar["high"] >= pos["tp"] * (1 + tt))
+            else:
+                stop_hit = bool(bar["high"] >= pos["stop"])
+                tp_hit = bool(bar["low"] <= pos["tp"] * (1 - tt))
+            if stop_hit:
+                delta, exited = _close(ts, s, pos, pos["stop"], taker_rate)
+            elif tp_hit:
+                delta, exited = _close(ts, s, pos, pos["tp"], cost.maker_fee)
+            elif held >= max_hold_bars:
+                delta, exited = _close(ts, s, pos, float(bar["close"]), taker_rate)
+            else:
+                continue
+            cash += delta
+            turnover[ts] += exited
+
+        # Entries: resting limits priced off bar T-1 data only.
+        for s, frame in bars.items():
+            if s in positions or s not in prev:
+                continue
+            atr_prev = atr[s].iloc[i - 1]
+            if pd.isna(atr_prev) or i <= lookback or not _gated(ts):
+                continue
+            ret_24h = prev[s]["close"] / frame["close"].iloc[i - 1 - lookback] - 1.0
+            bar = bars[s].loc[ts]
+            long_limit = prev[s]["close"] - entry_atr_mult * atr_prev
+            short_limit = prev[s]["close"] + entry_atr_mult * atr_prev
+            long_touched = bool(bar["low"] <= long_limit * (1 - tt))
+            short_touched = bool(bar["high"] >= short_limit * (1 + tt))
+            if long_touched and short_touched:
+                continue
+            if long_touched and ret_24h < crash_veto_24h:
+                long_touched = False
+            if short_touched and (not allow_short or ret_24h > pump_veto_24h):
+                short_touched = False
+            if not (long_touched or short_touched):
+                continue
+            side = 1.0 if long_touched else -1.0
+            limit = long_limit if long_touched else short_limit
+            # Size against equity marked at the previous bar's close: this
+            # bar's close is not knowable while the limit rests. Longs
+            # also stay inside the unlevered cash balance.
+            e_prev = cash + sum(
+                p["units"] * p["side"] * float(prev[s2]["close"])
+                for s2, p in positions.items()
+            )
+            notional = max_weight * e_prev
+            if side > 0:
+                notional = min(notional, cash)
+            if notional <= 0:
+                continue
+            fee = notional * cost.maker_fee
+            units = notional / limit
+            cash += -side * notional - fee
+            positions[s] = {
+                "units": units,
+                "side": side,
+                "basis": limit,
+                "tp": limit + side * target_atr_mult * atr_prev,
+                "stop": limit - side * stop_atr_mult * atr_prev,
+                "i": float(i),
+            }
+            trades.append(
+                TradeFill(
+                    date=ts,
+                    symbol=s,
+                    side="BUY" if side > 0 else "SELL",
+                    size=units,
+                    price=limit,
+                    pnl=0.0,
+                    fee=fee,
+                )
+            )
+            turnover[ts] += notional
+            # Stop is checked on the entry bar against the adverse
+            # extreme; the maker TP is not.
+            pos = positions[s]
+            stop_hit = (
+                bool(bar["low"] <= pos["stop"])
+                if side > 0
+                else bool(bar["high"] >= pos["stop"])
+            )
+            if stop_hit:
+                delta, exited = _close(ts, s, pos, pos["stop"], taker_rate)
+                cash += delta
+                turnover[ts] += exited
+
+        # Funding accrual on positions open at this bar's close.
+        for s, pos in positions.items():
+            rate = _funding(ts, s)
+            if rate:
+                signed_notional = (
+                    pos["units"] * float(bars[s].loc[ts, "close"]) * pos["side"]
+                )
+                cash -= signed_notional * rate * 3.0 / bars_per_day
+
+        e_bar = cash + sum(
+            p["units"] * p["side"] * float(bars[s].loc[ts, "close"])
+            for s, p in positions.items()
+        )
+        equity[ts] = e_bar
+        gross = sum(
+            abs(p["units"] * float(bars[s].loc[ts, "close"]))
+            for s, p in positions.items()
+        )
+        exposure[ts] = (e_bar - cash) / e_bar if e_bar else np.nan
+        gross_exposure[ts] = gross / e_bar if e_bar else np.nan
+        weights_rows[ts] = {
+            s: (
+                p["units"] * p["side"] * float(bars[s].loc[ts, "close"]) / e_bar
+                if (p := positions.get(s)) is not None and e_bar
+                else 0.0
+            )
+            for s in bars
+        }
+        prev = {s: bars[s].loc[ts] for s in bars}
+
+    weights = pd.DataFrame.from_dict(weights_rows, orient="index").fillna(0.0)
+    return BacktestResult(
+        equity=equity,
+        weights=weights,
+        turnover=turnover / equity,
+        exposure=exposure,
+        gross_exposure=gross_exposure,
+        trades=trades,
+        nav_equity=equity,
+        held_weights=weights,
     )

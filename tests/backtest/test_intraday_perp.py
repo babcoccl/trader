@@ -1,0 +1,153 @@
+"""P2.7: bidirectional intraday flush/squeeze perp sleeve."""
+
+import pandas as pd
+import pytest
+
+from trader.api.schemas import BacktestParams
+from trader.backtest import engine, service
+from trader.backtest.costs import CostModel
+
+COST = CostModel(maker_fee=0.00055, taker_fee=0.0007, slippage=0.0001)
+
+
+def _flat_bars(n: int = 200, close: float = 100.0) -> pd.DataFrame:
+    """Flat OHLC frame with tiny wicks: no fills by itself."""
+    idx = pd.date_range("2024-01-01", periods=n, freq="4h")
+    c = pd.Series(close, index=idx)
+    return pd.DataFrame(
+        {
+            "open": c,
+            "high": c * 1.001,
+            "low": c * 0.999,
+            "close": c,
+        },
+        index=idx,
+    )
+
+
+def _run(bars: dict[str, pd.DataFrame], **kw) -> engine.BacktestResult:
+    defaults = dict(
+        atr_period=5,
+        entry_atr_mult=1.0,
+        target_atr_mult=0.5,
+        stop_atr_mult=1.0,
+        max_hold_bars=6,
+        crash_veto_24h=-0.99,
+        pump_veto_24h=0.99,
+        bars_per_day=6,
+    )
+    defaults.update(kw)
+    return engine.run_intraday_flush_perp(bars, COST, **defaults)
+
+
+def test_intrabar_stop_beats_tp() -> None:
+    """A bar touching both stop and TP exits at the stop (taker)."""
+    bars = {"BTC-USD": _flat_bars()}
+    frame = bars["BTC-USD"]
+    idx = frame.index
+    # ATR warms up on flat bars (~0.002 * close). Drop the close so the
+    # long limit sits just under it, then print one bar whose low crosses
+    # the stop while its high also crosses the TP.
+    entry_i = 30
+    prev_close = frame["close"].iloc[entry_i - 1]
+    atr = 0.002 * prev_close  # flat-bar ATR ~= 0.002 * close
+    limit = prev_close - 1.0 * atr
+    frame.loc[idx[entry_i], "low"] = limit * 0.90  # below limit and stop
+    frame.loc[idx[entry_i], "high"] = limit + 1.5 * atr  # above TP too
+    frame.loc[idx[entry_i], "close"] = limit
+
+    res = _run(bars)
+    sells = [t for t in res.trades if t["side"] == "SELL"]
+    assert len(sells) == 1
+    stop_price = limit - 1.0 * atr
+    assert sells[0]["price"] == pytest.approx(stop_price)
+    assert sells[0]["pnl"] < 0
+    # Taker exit: fee = notional * (taker_fee + slippage).
+    assert sells[0]["fee"] == pytest.approx(
+        sells[0]["size"] * stop_price * (COST.taker_fee + COST.slippage)
+    )
+
+
+def test_short_squeeze_tp_and_funding() -> None:
+    """Short squeeze fill + TP exit: positive PnL and funding credit."""
+    n = 200
+    frame = _flat_bars(n, close=100.0)
+    idx = frame.index
+    entry_i = 30
+    atr = 0.002 * 100.0
+    short_limit = 100.0 + 1.0 * atr
+    tp = short_limit - 0.5 * atr
+    # Bar prints a high that trades through the short limit but stays
+    # under the stop (short_limit + 1.0 * ATR ~= 100.4).
+    frame.loc[idx[entry_i], "high"] = short_limit + 0.5 * atr
+    # Next bar dips through the TP (100.1*(1-tt) ~= 100.05) but stays
+    # above the long limit (~99.8) and below the stop.
+    frame.loc[idx[entry_i + 1], "low"] = 100.0
+    frame.loc[idx[entry_i + 1], "high"] = 100.05
+    frame.loc[idx[entry_i + 1], "close"] = 100.0
+
+    # Positive funding: shorts receive it.
+    fidx = pd.date_range("2023-12-01", periods=90, freq="D")
+    funding = pd.DataFrame({"BTC-USD": 0.001}, index=fidx)
+
+    res = _run({"BTC-USD": frame}, funding_daily=funding)
+    buys = [t for t in res.trades if t["side"] == "BUY"]
+    assert len(buys) == 1  # short cover at the TP
+    assert buys[0]["pnl"] > 0
+    assert buys[0]["price"] == pytest.approx(tp)
+    # Maker exit fee on the cover.
+    assert buys[0]["fee"] == pytest.approx(
+        buys[0]["size"] * buys[0]["price"] * COST.maker_fee
+    )
+    # Funding credit check: same run without funding ends lower.
+    res_no = _run({"BTC-USD": frame})
+    assert res.equity.iloc[-1] > res_no.equity.iloc[-1]
+
+
+def test_causality() -> None:
+    """Mutating bars after t leaves equity[:t] and trades <= t identical."""
+    base = _flat_bars(120, close=100.0)
+    idx = base.index
+    base.loc[idx[40], "low"] = 95.0  # a long flush
+    base.loc[idx[42], "high"] = 101.0  # TP lift
+    base.loc[idx[45], "high"] = 103.0  # a short squeeze
+    base.loc[idx[48], "low"] = 97.0
+
+    res1 = _run({"BTC-USD": base.copy()})
+    t = 60
+    mut = base.copy()
+    mut.loc[idx[t + 1] :, :] *= 5.0
+    res2 = _run({"BTC-USD": mut})
+
+    pd.testing.assert_series_equal(res1.equity.iloc[: t + 1], res2.equity.iloc[: t + 1])
+    tr1 = [x for x in res1.trades if x["date"] <= idx[t]]
+    tr2 = [x for x in res2.trades if x["date"] <= idx[t]]
+    assert tr1 == tr2
+
+
+def test_end_to_end() -> None:
+    if service.load_intraday() is None or service.load_funding() is None:
+        pytest.skip("intraday/funding CSVs absent")
+    result = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_flush_perp",
+            asset_universe=["BTC-USD", "ETH-USD"],
+            start_date="2021-01-01",
+            end_date="2024-12-31",
+            fee_tier="adv2_fut",
+            execution_mode="mixed",
+            combine_core=True,
+        )
+    )
+    c = result.compact_summary
+    assert c is not None
+    assert c["data_status"] == "ok"
+    assert set(c["gates"]) == {
+        "G1_OOS_SHARPE",
+        "G2_NON_UPTREND",
+        "G3_DD_LIMIT",
+        "G4_ADV1_SURVIVAL",
+        "G5_CADENCE",
+        "G6_PLACEBO",
+    }
+    assert "combined_core" in c

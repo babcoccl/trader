@@ -190,6 +190,42 @@ def test_causality() -> None:
     assert trades_a_d == trades_b_d
 
 
+def test_etf_flow_mode_shorts_on_declining_flow() -> None:
+    """etf_flow_cond runs on external data that starts after closes and
+    opens shorts when the flow streak is strongly negative."""
+    days = pd.date_range("2024-01-01", periods=60, freq="D")
+    close = 100.0 * 1.0005 ** np.arange(60)
+    closes = pd.DataFrame({"BTC-USD": close}, index=days)
+    # ETF column only exists for the last 40 days (post-"launch").
+    flow = np.concatenate([np.full(20, np.nan), -np.arange(1, 41) * 2.0])
+    external = pd.DataFrame({"btc_etf_flow_musd": flow}, index=days)
+
+    sig = session_flow_signal(closes, external, mode="etf_flow_cond", z_threshold=0.5)
+    assert sig["BTC-USD"].min() == -1.0
+    # Pre-"launch" days (no flow observations) stay flat.
+    assert (sig["BTC-USD"].iloc[:20] == 0.0).all()
+
+
+def test_one_bar_window_closes_same_bar() -> None:
+    """entry_hour_utc == exit_hour_utc - 1 trades and closes in one bar."""
+    days = pd.date_range("2024-01-01", periods=3, freq="D")
+    res = _run(
+        {"BTC-USD": _hourly_bars(days=3)},
+        _signal(days),
+        entry_hour_utc=20,
+        exit_hour_utc=21,
+    )
+    entries = [t for t in res.trades if not t["closing"]]
+    exits = [t for t in res.trades if t["closing"]]
+    assert len(entries) == 2
+    assert len(exits) == 2
+    for e, x in zip(entries, exits, strict=True):
+        assert e["date"] == x["date"]
+    # No position is ever marked past the 20:00 bar.
+    idx = res.gross_exposure.index
+    assert (res.gross_exposure[idx.hour >= 21] == 0.0).all()
+
+
 def test_end_to_end() -> None:
     if service.load_intraday() is None or service.load_factors() is None:
         pytest.skip("intraday/factors CSVs absent")

@@ -712,7 +712,8 @@ def run_intraday_session_flow(
     weekends exposure is exactly 0.
     """
     idx = next(iter(bars.values())).index
-    sig = daily_signal.shift(1)
+    for f in list(bars.values())[1:]:
+        idx = idx.union(f.index)
     taker_rate = cost.taker_fee + cost.slippage
     close_hour = exit_hour_utc - 1
 
@@ -728,10 +729,68 @@ def run_intraday_session_flow(
     for ts in idx:
         day = ts.normalize()
 
+        # Session open at the entry bar's open. Entries come before exits
+        # so a one-bar window (exit_hour_utc - 1 == entry_hour_utc) still
+        # closes on the same bar instead of carrying overnight. The
+        # prior-day signal gates the day: sessions past the daily
+        # fixture's end still trade when day-1's signal exists.
+        prev_day = day - pd.Timedelta(days=1)
+        if (
+            ts.hour == entry_hour_utc
+            and not positions
+            and prev_day in daily_signal.index
+            and (not weekdays_only or day.day_of_week < 5)
+        ):
+            row = daily_signal.loc[prev_day]
+            actives = [
+                (s, w)
+                for s in bars
+                if s in row and ts in bars[s].index
+                for w in (float(row[s]),)
+                if np.isfinite(w) and w != 0.0
+            ]
+            if actives:
+                e_mark = cash  # positions are empty by construction
+                n = len(actives)
+                for s, w in actives:
+                    side = 1.0 if w > 0 else -1.0
+                    notional = abs(w) / n * max_weight * e_mark
+                    if side > 0:
+                        notional = min(notional, cash)
+                    if notional <= 0:
+                        continue
+                    price = float(bars[s].loc[ts, "open"])
+                    fee = notional * taker_rate
+                    units = notional / price
+                    cash += -side * notional - fee
+                    positions[s] = {
+                        "units": units,
+                        "side": side,
+                        "basis": price,
+                        "mark": price,
+                    }
+                    trades.append(
+                        TradeFill(
+                            date=ts,
+                            symbol=s,
+                            side="BUY" if side > 0 else "SELL",
+                            size=units,
+                            price=price,
+                            pnl=0.0,
+                            fee=fee,
+                            closing=False,
+                        )
+                    )
+                    turnover[ts] += notional
+
         # Session close: flat at the close of the ``close_hour`` bar, or at
-        # the close of the first later bar when that bar is missing.
+        # the close of the first later bar when that bar is missing. A
+        # symbol with a gap in its own frame keeps its position until its
+        # next bar.
         if ts.hour >= close_hour:
             for s, pos in list(positions.items()):
+                if ts not in bars[s].index:
+                    continue
                 price = float(bars[s].loc[ts, "close"])
                 notional = pos["units"] * price
                 fee = notional * taker_rate
@@ -751,64 +810,22 @@ def run_intraday_session_flow(
                 turnover[ts] += notional
                 del positions[s]
 
-        # Session open at the entry bar's open.
-        if (
-            ts.hour == entry_hour_utc
-            and not positions
-            and day in sig.index
-            and (not weekdays_only or day.day_of_week < 5)
-        ):
-            row = sig.loc[day]
-            actives = [
-                (s, w)
-                for s in bars
-                if s in row
-                for w in (float(row[s]),)
-                if np.isfinite(w) and w != 0.0
-            ]
-            if actives:
-                e_mark = cash  # positions are empty by construction
-                n = len(actives)
-                for s, w in actives:
-                    side = 1.0 if w > 0 else -1.0
-                    notional = abs(w) / n * max_weight * e_mark
-                    if side > 0:
-                        notional = min(notional, cash)
-                    if notional <= 0:
-                        continue
-                    price = float(bars[s].loc[ts, "open"])
-                    fee = notional * taker_rate
-                    units = notional / price
-                    cash += -side * notional - fee
-                    positions[s] = {"units": units, "side": side, "basis": price}
-                    trades.append(
-                        TradeFill(
-                            date=ts,
-                            symbol=s,
-                            side="BUY" if side > 0 else "SELL",
-                            size=units,
-                            price=price,
-                            pnl=0.0,
-                            fee=fee,
-                            closing=False,
-                        )
-                    )
-                    turnover[ts] += notional
+        # Mark open positions at this bar's close, or at their last seen
+        # close when a symbol's frame skips this timestamp.
+        for s, pos in positions.items():
+            if ts in bars[s].index:
+                pos["mark"] = float(bars[s].loc[ts, "close"])
 
         e_bar = cash + sum(
-            p["units"] * p["side"] * float(bars[s].loc[ts, "close"])
-            for s, p in positions.items()
+            p["units"] * p["side"] * p["mark"] for p in positions.values()
         )
         equity[ts] = e_bar
-        gross = sum(
-            abs(p["units"] * float(bars[s].loc[ts, "close"]))
-            for s, p in positions.items()
-        )
+        gross = sum(abs(p["units"] * p["mark"]) for p in positions.values())
         exposure[ts] = (e_bar - cash) / e_bar if e_bar else np.nan
         gross_exposure[ts] = gross / e_bar if e_bar else np.nan
         weights_rows[ts] = {
             s: (
-                p["units"] * p["side"] * float(bars[s].loc[ts, "close"]) / e_bar
+                p["units"] * p["side"] * p["mark"] / e_bar
                 if (p := positions.get(s)) is not None and e_bar
                 else 0.0
             )

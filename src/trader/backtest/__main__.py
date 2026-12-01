@@ -62,7 +62,7 @@ def main() -> None:
     parser.add_argument("--intraday-csv", help="intraday 1h CSV path")
     parser.add_argument("--factor-board", action="store_true")
     parser.add_argument("--assets", default="BTC,ETH")
-    parser.add_argument("--horizons", default="1,3,5,10")
+    parser.add_argument("--horizons", help="default 1,3,5,10 (return) or 7,14 (vrp)")
     parser.add_argument(
         "--regime", choices=["all", "uptrend", "mixed", "downtrend"], default="all"
     )
@@ -87,13 +87,18 @@ def main() -> None:
             service.FACTORS_CSV = Path(args.factors_csv)
         if args.vol_csv:
             service.VOL_INDEX_CSV = Path(args.vol_csv)
+        horizons = tuple(
+            int(h.strip())
+            for h in (
+                args.horizons or ("7,14" if args.target == "vrp" else "1,3,5,10")
+            ).split(",")
+            if h.strip()
+        )
         board_rows = factors.run_board(
             assets=tuple(
                 a.strip().upper() for a in args.assets.split(",") if a.strip()
             ),
-            horizons=tuple(
-                int(h.strip()) for h in args.horizons.split(",") if h.strip()
-            ),
+            horizons=horizons,
             regime_filter=args.regime,
             param_overrides=json.loads(args.factor_params)
             if args.factor_params
@@ -110,9 +115,8 @@ def main() -> None:
                     assets=tuple(
                         a.strip().upper() for a in args.assets.split(",") if a.strip()
                     ),
-                    horizons=tuple(
-                        int(h.strip()) for h in args.horizons.split(",") if h.strip()
-                    ),
+                    horizons=horizons,
+                    start=args.start,
                     end=args.end,
                 )
                 if args.target == "vrp"

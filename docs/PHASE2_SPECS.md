@@ -43,22 +43,34 @@ Wave 1 — Clean Harness + Vol Data & Factor Gate
     │
     └──▶ Wave 3 — #2 Alternative Track (Parallelizable anytime after P2.1)
            P2.7 (Bidirectional CFM perp flush/squeeze MR) [KILLED: -1.88 OOS Sharpe]
-           P2.8 (US session-flow / ETF-window CFM perp sleeve)
-           P2.9 (4h Volatility-expansion breakout CFM perp sleeve)
+           P2.8 (US session-flow / ETF-window CFM perp sleeve) [KILLED: -0.39..-1.54 OOS Sharpe]
+           P2.9 (4h Volatility-expansion breakout CFM perp sleeve) [close_confirm p=0.005, ETH +44bps]
+
+Wave 4 — High-ROI Follow-Ups (Sized for Gemini Hydrogen, 1 Small PR Per Phase)
+  Phase A (Family B Long-Convexity Options — Free Data):
+    P2.10a (Long-debit options structures in options_engine.py + B008 fix)
+      ──▶ P2.10b (Family B presets: vol_funding_call_debit + vol_cheap_strangle)
+          [STOP: RESEARCH GATE 3 — Do long-convexity legs complement BTC VRP?]
+
+  Phase B (Real 2-Year IBIT Option Chain Reconciliation — Independent of Phase A):
+    P2.11 (Real EOD option-chain replay & reconciliation validator)
+          [STOP: PAPER-PROMOTION GATE — Does BTC vol_vrp_condor hold on real IBIT quotes?]
+
+  Phase C (Multi-Asset Trailing-Stop Breakout — Independent of Phase A/B):
+    P2.12a (Multi-asset 1h intraday fetcher: SOL-USD & XRP-USD CFM nano perps)
+      ──▶ P2.12b (Trailing-stop & vol-targeted close_confirm breakout upgrade)
+          [STOP: RESEARCH GATE 4 — Does ETH/SOL/XRP trailing breakout clear G1 >= 0.75?]
 ```
 
-### Recommended Devin Skills per Spec
-| Spec | Branch Slug | Skills | ~Scope |
+### Recommended Execution Specs & Scopes
+| Spec | Branch Slug | Skills / Model | ~Scope |
 |---|---|---|---|
-| `P2.1` | `devin/p2.1-harness-plumbing` | `caveman`, `caveman-compress`, `ponytail` | ~150 LOC + tests |
-| `P2.2` | `devin/p2.2-deribit-dvol-fetcher` | `caveman` | ~120 LOC + CSV + tests |
-| `P2.3` | `devin/p2.3-vrp-factor-board` | `caveman`, `caveman-compress` | ~140 LOC + tests |
-| `P2.4` | `devin/p2.4-options-pricing-costs` | `caveman` | ~180 LOC + tests |
-| `P2.5` | `devin/p2.5-options-engine` | `caveman`, `ponytail` | ~220 LOC + tests |
-| `P2.6` | `devin/p2.6-vol-vrp-condor` | `caveman`, `caveman-compress`, `ponytail` | ~190 LOC + tests |
-| `P2.7` | `devin/p2.7-intraday-flush-perp` | `caveman`, `ponytail` | ~180 LOC + tests |
-| `P2.8` | `devin/p2.8-intraday-session-flow` | `caveman`, `ponytail` | ~160 LOC + tests |
-| `P2.9` | `devin/p2.9-intraday-vol-breakout` | `caveman`, `ponytail` | ~180 LOC + tests |
+| `P2.1`–`P2.9` | *(merged on `main`)* | Completed | Done |
+| `P2.10a` | `devin/p2.10a-options-debit-engine` | Gemini Hydrogen | ~110 LOC + tests |
+| `P2.10b` | `devin/p2.10b-family-b-presets` | Gemini Hydrogen | ~160 LOC + tests |
+| `P2.11` | `devin/p2.11-ibit-chain-validator` | Gemini Hydrogen | ~200 LOC + tests |
+| `P2.12a` | `devin/p2.12a-cfm-alt-intraday-data` | Gemini Hydrogen | ~100 LOC + CSV + tests |
+| `P2.12b` | `devin/p2.12b-trailing-breakout-perp` | Gemini Hydrogen | ~150 LOC + tests |
 
 ---
 
@@ -592,3 +604,226 @@ Wave 1 — Clean Harness + Vol Data & Factor Gate
   - End-to-end `execute_backtest("intraday_vol_breakout_perp", fee_tier="adv2_fut", execution_mode="taker", combine_core=True)` returns all 6 gates + `combined_core`.
 - **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR pastes CLI reports at `adv2_fut` (`--exec-mode taker`) with `--combine-core` for **both** `entry_mode="intrabar_stop"` and `entry_mode="close_confirm"`.
 - **Out of scope:** Parameter grid search, trailing stops, or SOL/XRP intraday data.
+
+---
+
+## 3. Wave 4 Specifications (Sized for Gemini Hydrogen)
+
+---
+
+### P2.10a Long-debit option structures in `options_engine.py` + `B008` cleanup
+
+- **Goal:** Extend `options_engine.py` to support defined-risk **long debit structures** (`call_debit`, `put_debit`, `long_strangle`) inside the same unified US-hours simulator without changing any existing credit-spread results, and fix the 2 Ruff `B008` warnings in `options_pricing.py`.
+- **Depends on:** existing `main` (`P2.4`–`P2.6`).
+- **Execution model:** Gemini Hydrogen.
+- **Files:**
+  - `src/trader/backtest/options_pricing.py`
+  - `src/trader/backtest/options_engine.py`
+  - `tests/backtest/test_options_debit.py`
+- **Interfaces:**
+  - `src/trader/backtest/options_pricing.py`:
+    - Add module-level singleton `DEFAULT_SURFACE = SkewSurface()` right below `class SkewSurface`.
+    - Replace `surface: SkewSurface = SkewSurface()` in `strike_iv()` and `strike_for_delta()` with `surface: SkewSurface = DEFAULT_SURFACE` so `ruff check .` has zero `B008` errors across the whole repo.
+  - `src/trader/backtest/options_engine.py`:
+    - Expand `Structure = Literal["iron_condor", "put_credit", "call_credit", "call_debit", "put_debit", "long_strangle"]`.
+    - Add helper `is_debit_structure(structure: Structure) -> bool`: returns `structure in ("call_debit", "put_debit", "long_strangle")`.
+    - Extend `_structure_legs(...)`:
+      - `"call_debit"`: **long** call at `short_delta` (primary/inner leg, e.g. `0.35Δ`, `is_short=False`), **short** call at `wing_delta` (further OTM cap, e.g. `0.15Δ`, `is_short=True`). Validate `short_delta > wing_delta` for vertical debit spreads.
+      - `"put_debit"`: **long** put at `short_delta` (`is_short=False`), **short** put at `wing_delta` (`is_short=True`).
+      - `"long_strangle"`: **long** put at `short_delta` (`is_short=False`) AND **long** call at `short_delta` (`is_short=False`) — zero short legs (`wing_delta` unused).
+    - **Exact unified debit accounting inside `run_defined_risk_options()` (keep credit paths 100% bit-for-bit identical!):**
+      - Recall `_close_debit(legs, mids) = sum(short_mids) - sum(long_mids)`.
+      - For debit structures, `credit_per_unit = _close_debit(legs, mids)` is **negative**, so `debit_per_unit = -credit_per_unit > 0.0`.
+      - **Entry eligibility:** for credit structures keep `credit_per_unit > entry_cost_per_unit`; for debit structures require `debit_per_unit > 0.0`.
+      - **Max-loss sizing:** for debit structures, 100% of premium paid + entry fee is the exact max loss:
+        - `max_loss_per_unit = debit_per_unit + entry_cost_per_unit`
+        - `collateral_per_unit = debit_per_unit` (store in `pos.width` or a dedicated `pos.risk_notional_per_unit` so `exposure[t] = pos.units * pos.risk_notional_per_unit / nav_equity[t]` and `turnover[t]` stay well-defined even for `long_strangle` where `_width(legs)` has no spread pair!)
+        - `units = (max_loss_pct * nav) / max_loss_per_unit` (capped at `nav / max_loss_per_unit`).
+      - **Entry cash & MTM & Exit PnL:** `cash += units * credit_per_unit - entry_fee` subtracts `units * debit_per_unit + entry_fee`; `nav_equity[t] = cash - pos.units * pos.close_debit_per_unit` adds current liquidation value (`-close_debit_per_unit`); `realized_pnl = pos.units * (pos.credit_per_unit - pos.close_debit_per_unit) - pos.entry_fee - exit_fee` equals `units * (exit_value - debit_per_unit) - entry_fee - exit_fee`!
+      - **Take-profit condition:**
+        - Credit (`pos.credit_per_unit > 0.0`): keep exact existing `pos.credit_per_unit - pos.close_debit_per_unit - full_exit_cost >= take_profit_pct * pos.credit_per_unit`.
+        - Debit (`pos.credit_per_unit < 0.0`): `debit = -pos.credit_per_unit`; trigger TP when `(-pos.close_debit_per_unit - debit - full_exit_cost) >= take_profit_pct * debit` (e.g., `take_profit_pct=1.0` takes profit at +100% net gain = 2× premium paid).
+      - **Expiry & early-assignment:** identical! For `long_strangle` (zero short legs), `deep_short` is naturally `False` (`assignments == 0`). At expiry, ITM legs pay `cost.leg_cost(m, spot)`, OTM legs expire worthless with `0.0` exit fee.
+- **Steps:**
+  1. Fix `B008` in `options_pricing.py` with `DEFAULT_SURFACE`.
+  2. Extend `Structure`, `_structure_legs()`, and `run_defined_risk_options()` in `options_engine.py`.
+  3. Write unit tests in `tests/backtest/test_options_debit.py` and confirm all existing `test_options_engine.py` and `test_vol_vrp_preset.py` tests pass identically.
+- **Tests (`tests/backtest/test_options_debit.py`):**
+  - `long_strangle` on flat spot expires worthless with realized loss strictly bounded by `-(max_loss_pct * entry_equity) - 1e-6` and `assignments == 0`.
+  - `long_strangle` on a `+30%` jump finishes with large positive realized PnL (`> 2 * max_loss_pct * entry_equity`), and hits early TP when `take_profit_pct=1.0`.
+  - `call_debit` on a `+25%` rally caps payout at `(K_short - K_long) * units`, and on a `-30%` crash loses at most `max_loss_pct * entry_equity`.
+  - `put_debit` profits on a `-25%` drop and caps loss on a `+30%` rally.
+  - Strict causality test on `long_strangle`: mutating `spot_us` and `dvol` after day `t` leaves `nav_equity[:t]` and trades `<= t` identical.
+- **Done when:** `ruff check .` (0 errors repo-wide!), `ruff format --check .`, `mypy src/trader` (on CI), and `pytest tests/backtest/test_options_debit.py tests/backtest/test_options_engine.py tests/backtest/test_vol_vrp_preset.py` all pass.
+- **Out of scope:** New candidate presets or `service.py` changes (handled in `P2.10b`).
+
+---
+
+### P2.10b Family B long-convexity presets (`vol_funding_call_debit` & `vol_cheap_strangle`)
+
+- **Goal:** Run **Research Gate 3** by registering two zero-grid-search Family B long-convexity presets backed by our Factor Board & Gate 2 diagnostics:
+  1. **`vol_funding_call_debit` (Hypothesis B1):** ETH `downtrend` + extreme negative funding (`funding_zscore <= -1.5`) → 7-DTE call debit spread (`35Δ / 15Δ`) to capture violent short squeezes with capped downside.
+  2. **`vol_cheap_strangle` (Hypothesis B2):** `mixed` + cheap implied vol (`dvol_pct <= 0.25`, `max_dvol=0.60`) → 14-DTE `25Δ` long strangle (the exact complement of `vol_vrp_condor`'s `dvol_pct >= 0.50`).
+- **Depends on:** `P2.10a`.
+- **Execution model:** Gemini Hydrogen.
+- **Files:**
+  - `src/trader/backtest/sleeves.py`
+  - `src/trader/backtest/service.py`
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_family_b_presets.py`
+- **Interfaces:**
+  - `sleeves.vol_funding_call_debit_signal(closes: pd.DataFrame, funding: pd.DataFrame, *, symbol: str = "ETH-USD", allowed_regimes: tuple[str, ...] = ("downtrend",), funding_short: int = 3, funding_lookback: int = 30, max_funding_z: float = -1.5) -> pd.Series`:
+    - Pure causal daily boolean Series on `closes.index`:
+      1. BTC-anchored regime (`rules_on(regime_anchor(closes)).map(regime.trend)`) in `allowed_regimes`.
+      2. `f = funding[symbol].reindex(closes.index).astype(float)`; `z = (f.rolling(funding_short, min_periods=1).mean() - f.rolling(funding_lookback, min_periods=funding_short).mean()) / f.rolling(funding_lookback, min_periods=2).std()`; require `z <= max_funding_z` (matches `factors._funding_zscore`!).
+  - `sleeves.vol_cheap_strangle_signal(closes: pd.DataFrame, dvol: pd.DataFrame, *, symbol: str = "BTC-USD", allowed_regimes: tuple[str, ...] = ("mixed",), max_dvol: float = 0.60, max_dvol_pct: float = 0.25, dvol_pct_lookback: int = 252) -> pd.Series`:
+    - Pure causal daily boolean Series on `closes.index`:
+      1. BTC-anchored regime in `allowed_regimes`.
+      2. `dvol_col = dvol[f"{symbol}_dvol_close"].reindex(closes.index).astype(float)`; require `dvol_col <= max_dvol` AND `dvol_col.rolling(dvol_pct_lookback, min_periods=30).rank(pct=True) <= max_dvol_pct`.
+  - Register both presets in `CANDIDATE_PRESETS` (`sleeves.py`):
+    - `"vol_funding_call_debit"`: `kind="options"`, `requires=["intraday", "vol_index", "funding"]`, defaults: `structure="call_debit"`, `dte_days=7`, `short_delta=0.35`, `wing_delta=0.15`, `max_loss_pct=0.02`, `take_profit_pct=1.0`, `allowed_regimes="downtrend"`, `funding_short=3`, `funding_lookback=30`, `max_funding_z=-1.5`, `spread_pct=0.06`, `collateral_apy=0.0`.
+    - `"vol_cheap_strangle"`: `kind="options"`, `requires=["intraday", "vol_index"]`, defaults: `structure="long_strangle"`, `dte_days=14`, `short_delta=0.25`, `wing_delta=0.10`, `max_loss_pct=0.02`, `take_profit_pct=1.0`, `allowed_regimes="mixed"`, `max_dvol=0.60`, `max_dvol_pct=0.25`, `dvol_pct_lookback=252`, `spread_pct=0.06`, `collateral_apy=0.0`.
+  - Dispatch in `service._execute_options_candidate()`:
+    - Branch on `params.strategy_sleeve` (`"vol_vrp_condor"`, `"vol_funding_call_debit"`, `"vol_cheap_strangle"`) to construct `signal` cleanly (pass `funding_df` into `_execute_options_candidate`).
+    - **Portfolio blend accuracy fix:** In `_compact()`, pass `result` (not `metric_result`) into `_combine_core(params, result, ...)` when `options_payload is not None` so `collateral_apy=0.04` accurately reflects `IBIT + SGOV` in `combined_core`, while keeping `splits`, `oos_regimes`, `options_metrics`, and all `G1–G6` gates strictly on `metric_result` (`nav_equity`, ex-yield!).
+    - Keep the exact 6 gate keys required by `test_each_candidate_preset_runs`.
+- **Steps:**
+  1. Add both signal functions and presets to `sleeves.py`.
+  2. Update `_execute_options_candidate()` and `_compact()` in `service.py`.
+  3. Add tests in `tests/backtest/test_family_b_presets.py`.
+- **Tests (`tests/backtest/test_family_b_presets.py`):**
+  - Causality test on both `vol_funding_call_debit_signal()` and `vol_cheap_strangle_signal()`: mutating inputs after day `D` leaves `signal.loc[:D]` identical.
+  - End-to-end `execute_backtest()` for both presets (`combine_core=True`) returns `data_status="ok"`, all 6 standard gate keys, `options_metrics`, and `combined_core`.
+  - Verify `collateral_apy=0.04` increases `combined_core["oos_cagr"]` while leaving `splits["oos_2024_plus"]["cagr"]` (ex-yield `nav_equity`) unchanged.
+  - Existing `test_candidates.py` and `test_vol_vrp_preset.py` pass without modification.
+- **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR pastes CLI outputs for:
+  - PowerShell:
+    - `python -m trader.backtest --strategy vol_funding_call_debit --assets ETH --start 2021-04-01 --end 2026-11-28 --combine-core` *(note: verify `--assets` passes `asset_universe=["ETH-USD"]` or wire `--assets` into single-strategy CLI if not yet wired!)*
+    - `python -m trader.backtest --strategy vol_cheap_strangle --start 2021-04-01 --end 2026-11-28 --combine-core`
+    *(Check `__main__.py`: if `--assets` is only used by `--factor-board` today, wire `--assets` into `BacktestParams(asset_universe=[f"{a}-USD" ...])` when explicitly passed on single-strategy CLI runs—defaulting to `["BTC-USD", "ETH-USD"]` so existing CLI behavior is unchanged!)*
+- **Out of scope:** Multi-asset combined volatility switcher portfolio (only build if Gate 3 passes).
+
+> **🛑 RESEARCH GATE 3 (Owner Decision):** Review `P2.10b` CLI outputs. Do either `vol_funding_call_debit` (ETH `downtrend`) or `vol_cheap_strangle` (`mixed` low-DVOL) produce positive OOS Sharpe, positive skew, and `p_gate <= 0.05`?
+
+---
+
+### P2.11 Real 2-year `IBIT`/`ETHA` option chain replay & reconciliation validator (`options_chain.py`)
+
+- **Goal:** Build a vendor-agnostic **real EOD option chain replay & reconciliation harness** so we can drop in real historical `IBIT` (or `ETHA`) EOD bid/ask option chains (`2024-11-19..2026-11-30`) from Polygon/Massive, ThetaData, CBOE, or IBKR and verify whether `vol_vrp_condor`'s `0.85` OOS Sharpe holds on **actual quoted bid/ask prices** vs. our parametric DVOL+skew model.
+- **Depends on:** `P2.6` (independent of `P2.10` and `P2.12`).
+- **Execution model:** Gemini Hydrogen.
+- **Files:**
+  - `src/trader/backtest/options_chain.py`
+  - `scripts/normalize_ibit_chain.py`
+  - `tests/backtest/test_options_chain.py`
+- **Interfaces:**
+  - Canonical normalized EOD chain CSV schema (`src/trader/backtest/data/ibit_options_eod.csv`, optional/uncommitted when sourced from paid feeds):
+    - Required columns: `date,expiry,side,strike,bid,ask,delta,iv,spot`
+    - Conventions: `date` and `expiry` ISO `YYYY-MM-DD`; `side` in `{"call", "put"}`; `bid`, `ask`, `strike`, `spot` float USD; `delta` signed float (`[-1, 0]` put, `[0, 1]` call); `iv` decimal annualized vol.
+  - `options_chain.load_chain(path: Path) -> pd.DataFrame`: validates required columns, parses dates, drops rows with `ask < bid` or `ask <= 0` or non-finite `strike`/`spot`, sorts by `(date, expiry, side, strike)`.
+  - `options_chain.select_chain_legs(day_chain: pd.DataFrame, *, structure: Structure, dte_days: int, short_delta: float, wing_delta: float, dte_tolerance: int = 3) -> tuple[pd.Timestamp, list[pd.Series]] | None`:
+    - Picks the expiry closest to `date + dte_days` within `[dte_days - dte_tolerance, dte_days + dte_tolerance]` (or nearest `>= dte_days`).
+    - Picks each leg by minimizing `abs(abs(row["delta"]) - target_delta)` on the chosen expiry & `side` (skipping quotes with `bid <= 0` for short legs unless no better strike exists). Returns `None` if any required leg is missing or strikes collapse (`put_long >= put_short` or `call_short >= call_long`).
+  - `options_chain.run_real_chain_options(chain: pd.DataFrame, entry_signal: pd.Series, *, symbol: str = "IBIT", structure: Structure = "iron_condor", dte_days: int = 7, short_delta: float = 0.20, wing_delta: float = 0.10, max_loss_pct: float = 0.02, take_profit_pct: float = 0.50, fill_slippage_frac: float = 0.50, commission_per_contract: float = 0.65, early_assign_delta: float = 0.85, start: str | None = None, end: str | None = None) -> tuple[OptionsRunMeta, dict[str, float]]`:
+    - `fill_slippage_frac`: `0.50` = cross full half-spread (sell at `bid`, buy at `ask`); `0.25` = limit fill halfway between mid and touch; `0.0` = mid-price upper bound.
+    - Exact fill pricing: short leg opens at `mid - fill_slippage_frac * (ask - bid)`, long leg opens at `mid + fill_slippage_frac * (ask - bid)`; opposite on close; at expiry, settles at exact intrinsic value `max(spot - K, 0)` / `max(K - spot, 0)` with `$0` exit spread on OTM legs and `commission_per_contract` on ITM assignments.
+    - Returns `(OptionsRunMeta, chain_diagnostics)` where `chain_diagnostics` reports:
+      - `cycles_opened`, `cycles_skipped_missing_quote`, `median_credit_pct_spot`, `median_effective_half_spread_pct_mid` (actual `(ask - bid) / (2 * mid)` across traded legs — direct check against our `0.06` assumption in `OptionsCostModel`!), `assignments`.
+  - `options_chain.reconcile_model_vs_chain(chain_meta: OptionsRunMeta, model_meta: OptionsRunMeta, chain_diag: dict[str, float]) -> dict[str, float]`:
+    - Aligns both equity curves and cycle returns on the overlapping date range (`max(start_a, start_b)..min(end_a, end_b)`), returning: `overlap_days`, `model_cagr`, `chain_cagr`, `model_sharpe`, `chain_sharpe`, `model_max_dd`, `chain_max_dd`, `cycle_return_corr`, `median_credit_pct_spot`, `median_effective_half_spread_pct_mid`.
+  - `scripts/normalize_ibit_chain.py`: CLI tool (`--input <csv> --format polygon|thetadata|generic --output src/trader/backtest/data/ibit_options_eod.csv` plus `--reconcile` flag to print the side-by-side Markdown reconciliation table against `vol_vrp_condor`). Zero API keys hardcoded; operates purely on local CSV files.
+- **Steps:**
+  1. Implement `options_chain.py` (`load_chain`, `select_chain_legs`, `run_real_chain_options`, `reconcile_model_vs_chain`).
+  2. Implement `scripts/normalize_ibit_chain.py` (with `--reconcile` Markdown report).
+  3. Write deterministic synthetic-chain unit tests in `tests/backtest/test_options_chain.py` (CI must pass with zero external CSVs!).
+- **Tests (`tests/backtest/test_options_chain.py`):**
+  - Generate a synthetic 40-day EOD option chain from `options_pricing.bs_price` + known 6% half-spread and run BOTH `run_real_chain_options(fill_slippage_frac=0.50)` and `options_engine.run_defined_risk_options()`: verify `cycle_return_corr > 0.95` and `median_effective_half_spread_pct_mid == pytest.approx(0.06, abs=0.005)`.
+  - `fill_slippage_frac=0.50` produces strictly lower final NAV than `fill_slippage_frac=0.0`.
+  - Missing quotes / crossed markets (`ask < bid`) are cleanly dropped and skipped without crashing.
+  - Defined-risk bound: `-40%` overnight crash never loses more than `max_loss_pct * entry_equity` (plus commission).
+  - Causality test: mutating chain quotes and `entry_signal` after day `t` leaves `nav_equity[:t]` identical.
+- **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR includes PowerShell and Unix usage commands for `scripts/normalize_ibit_chain.py --reconcile`.
+- **Out of scope:** Committing paid vendor CSVs to Git or adding paid API clients.
+
+---
+
+### P2.12a Multi-asset 1h intraday fetcher (`SOL-USD`, `XRP-USD` CFM nano perps)
+
+- **Goal:** Fetch free Binance 1h OHLC bars for `SOL-USD` and `XRP-USD` (`2020-08-11..present`, matching Coinbase CFM's `nano BTC/ETH/SOL/XRP` perpetuals) into a separate file `src/trader/backtest/data/cfm_alt_intraday_1h.csv` (leaving `btc_eth_intraday_1h.csv` 100% untouched) and merge it transparently in `service.load_intraday()` when present.
+- **Depends on:** existing `main` (independent of `P2.10` and `P2.11`).
+- **Execution model:** Gemini Hydrogen.
+- **Files:**
+  - `scripts/fetch_backtest_data.py`
+  - `src/trader/backtest/service.py`
+  - `src/trader/backtest/data/cfm_alt_intraday_1h.csv` (generated)
+  - `tests/backtest/test_cfm_alt_intraday.py`
+- **Interfaces:**
+  - `scripts/fetch_backtest_data.py`:
+    - `ALT_INTRADAY_PAIRS = {"SOLUSDT": "SOL-USD", "XRPUSDT": "XRP-USD"}`
+    - `ALT_INTRADAY_OUT = OUT.parent / "cfm_alt_intraday_1h.csv"`
+    - `write_intraday_alts(clock: Clock | None = None) -> None`: reuses `fetch_intraday()` (same `timestamp, <SYM>_{open,high,low,close}` format, closed 1h UTC bars only, no forward-filling).
+    - Add `--intraday-alts` CLI flag in `main()`.
+  - `src/trader/backtest/service.py`:
+    - `ALT_INTRADAY_CSV = DATA_DIR / "cfm_alt_intraday_1h.csv"`
+    - In `load_intraday(path: Path = INTRADAY_CSV) -> dict[str, pd.DataFrame] | None`: when `path == INTRADAY_CSV` and `ALT_INTRADAY_CSV.exists()`, also load `ALT_INTRADAY_CSV` and merge any symbols not already in `out` (when a caller passes a custom `path`, read ONLY that `path` so existing monkeypatched tests stay isolated!).
+    - In `_execute_candidate()` (`service.py` line ~1012): replace the hardcoded `if s in [f"{a}-USD" for a in ("BTC", "ETH")]` filter for `intraday_flush_perp`, `intraday_vol_breakout_perp`, and `intraday_session_flow` with `if s in set(params.asset_universe)` (keeping `intraday_flush_mr` on `BTC`/`ETH` if unchanged, or using `params.asset_universe` cleanly).
+    - Add `("intraday_alts", ALT_INTRADAY_CSV)` to `data_availability()`.
+- **Steps:**
+  1. Add `ALT_INTRADAY_PAIRS`, `write_intraday_alts()`, and `--intraday-alts` to `scripts/fetch_backtest_data.py`.
+  2. Update `load_intraday()`, `data_availability()`, and the intraday asset filter in `service.py`.
+  3. Run `python scripts/fetch_backtest_data.py --intraday-alts` to generate `cfm_alt_intraday_1h.csv`.
+  4. Write unit tests in `tests/backtest/test_cfm_alt_intraday.py`.
+- **Tests (`tests/backtest/test_cfm_alt_intraday.py`):**
+  - Mocked `write_intraday_alts()` writes valid `SOL-USD` and `XRP-USD` OHLC columns with no still-open bar.
+  - `load_intraday()` returns `{"BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"}` when both CSVs exist, and returns only custom-file symbols when a custom `path` is passed.
+  - `execute_backtest(strategy_sleeve="intraday_vol_breakout_perp", asset_universe=["SOL-USD"], ...)` runs cleanly without returning `"missing"`.
+  - Existing `test_candidates.py`, `test_intraday_perp.py`, and `test_intraday_breakout.py` pass unchanged.
+- **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR quotes row count and date span of `SOL-USD` and `XRP-USD` in `cfm_alt_intraday_1h.csv`.
+- **Out of scope:** Breakout exit-mode changes (handled in `P2.12b`).
+
+---
+
+### P2.12b Trailing-stop & vol-targeted `close_confirm` breakout upgrade
+
+- **Goal:** Run **Research Gate 4** by testing one clean structural upgrade to `P2.9`'s `close_confirm` breakout (`p = 0.005`, `+44 bps/trade` on ETH `non_uptrend`): replacing the capped `2.0 ATR` take-profit with a causal **ATR trailing stop** (letting fat-tail ETH/SOL/XRP breakout waves run) plus optional inverse-ATR risk sizing.
+- **Depends on:** `P2.12a`.
+- **Execution model:** Gemini Hydrogen.
+- **Files:**
+  - `src/trader/backtest/engine.py`
+  - `src/trader/backtest/sleeves.py`
+  - `src/trader/backtest/service.py`
+  - `tests/backtest/test_trailing_breakout.py`
+- **Interfaces:**
+  - Extend `engine.run_intraday_vol_breakout_perp()` with strictly backward-compatible keyword arguments (defaults keep every existing `P2.9` run bit-for-bit identical!):
+    - `exit_mode: Literal["fixed_tp", "trailing_stop"] = "fixed_tp"`
+    - `trail_atr_mult: float = 1.5` (used only when `exit_mode == "trailing_stop"`)
+    - `risk_per_trade: float | None = None` (when set, e.g. `0.01` = 1% equity risk to initial stop, compute `stop_dist_pct = (stop_atr_mult * float(atr_prev)) / fill`; `notional = min(max_weight * e_prev, (risk_per_trade * e_prev) / max(stop_dist_pct, 1e-6))`, still capped at `cash` for longs!)
+  - **Exact causal trailing-stop mechanics (zero intrabar lookahead!):**
+    - Validate `exit_mode in ("fixed_tp", "trailing_stop")` (raise `ValueError` otherwise).
+    - When `exit_mode == "trailing_stop"`:
+      - Do **not** check fixed `tp_hit` on subsequent bars; check only (1) `stop_hit` (`bar["low"] <= pos["stop"]` for long, `bar["high"] >= pos["stop"]` for short; exit at `pos["stop"]` with `taker_rate`), (2) `held >= max_hold_bars` (exit at `bar["close"]` with `taker_rate`).
+      - **After** the exit check on each bar `i` where a position remains open (including end of entry bar `close_confirm`), ratchet `pos["stop"]` using the **just-closed bar `i`** for use starting on bar `i + 1`:
+        - Long: `pos["stop"] = max(pos["stop"], float(bar["high"]) - trail_atr_mult * float(atr_now))` (fallback to `atr_prev` if `atr_now` is NaN).
+        - Short: `pos["stop"] = min(pos["stop"], float(bar["low"]) + trail_atr_mult * float(atr_now))`.
+      - Because the ratchet happens *after* bar `i`'s exit check, bar `i`'s high never retroactively stops out bar `i`'s own low (100% causal!).
+  - Update `"intraday_vol_breakout_perp"` defaults & bounds in `sleeves.py`:
+    - Add `"exit_mode": "fixed_tp"`, `"trail_atr_mult": 1.5`, `"risk_per_trade": None` to `defaults` (so existing default calls stay 100% unchanged!) and add bounds `"exit_mode": ["fixed_tp", "trailing_stop"]`, `"trail_atr_mult": [0.5, 4.0]`, `"max_hold_hours": [24, 72]`.
+  - Wire `exit_mode`, `trail_atr_mult`, and `risk_per_trade` in `service._execute_candidate()`.
+  - **Fix multi-asset index alignment in `run_intraday_vol_breakout_perp()`:** Since `SOL-USD` starts `2020-08-11` while `BTC-USD`/`ETH-USD` start `2020-01-01`, build `idx` as the sorted union of indices across `bars` (`pd.DatetimeIndex(sorted({ts for f in bars.values() for ts in f.index}))`), and guard `if ts not in bars[s].index: continue` inside exit/entry/funding/mark loops (keeping last seen mark price if a bar is missing, just like `run_intraday_session_flow()`!).
+- **Steps:**
+  1. Add `exit_mode`, `trail_atr_mult`, `risk_per_trade`, and multi-asset union-index handling to `run_intraday_vol_breakout_perp()` in `engine.py`.
+  2. Add new optional params to `sleeves.py` and `service.py`.
+  3. Add unit tests in `tests/backtest/test_trailing_breakout.py`.
+- **Tests (`tests/backtest/test_trailing_breakout.py`):**
+  - Trailing-stop captures a 4-bar +8 ATR rally far past `target_atr_mult=2.0`, ratchets stop monotonically upward on each closed bar, and exits on the reversal bar at the exact trailed stop price.
+  - Trailing-stop never ratchets backward (stop only moves in favorable direction) and never triggers retroactively on the same bar that set the new high.
+  - `risk_per_trade=0.01` scales notional down inversely with ATR (higher-ATR synthetic series opens smaller notional than lower-ATR series, bounded by `max_weight`).
+  - Mixed-listing-date multi-asset test (`ETH-USD` starting Jan 2020 + `SOL-USD` starting Aug 2020) runs cleanly with zero `KeyError` and zero pre-listing trades in `SOL-USD`.
+  - Existing `tests/backtest/test_intraday_breakout.py` passes identically.
+- **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR pastes CLI reports at `adv2_fut` (`--exec-mode taker`, `--combine-core`) for:
+  - ETH-only `non_uptrend`: `{"entry_mode":"close_confirm","exit_mode":"trailing_stop","max_hold_hours":72,"regime_filter":"non_uptrend"}`
+  - ETH+SOL+XRP `non_uptrend`: same params with `--assets ETH,SOL,XRP` (or `asset_universe=["ETH-USD","SOL-USD","XRP-USD"]`)
+  - ETH+SOL+XRP `all` regimes: same params with `"regime_filter":"all"`
+- **Out of scope:** Grid search over ATR multipliers or live CFM order execution.
+
+> **🛑 RESEARCH GATE 4 (Owner Decision):** If ETH/SOL/XRP trailing `close_confirm` breakout clears `G1_OOS_SHARPE >= 0.75`, `G6_PLACEBO <= 0.05`, and improves 80/20 core Calmar, advance it alongside `vol_vrp_condor`; otherwise close out Track #2 (intraday perps) cleanly and focus all Phase 3 live/paper engineering on the Options Volatility Sleeve (`vol_vrp_condor` + any Gate 3 survivor).

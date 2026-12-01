@@ -167,4 +167,10 @@ def strike_for_delta(
                 lo = mid
             else:
                 hi = mid
-    return 0.5 * (lo + hi)
+    strike = 0.5 * (lo + hi)
+    if abs(residual(strike)) > 1e-4:
+        raise ValueError(
+            f"no strike in [{spot * 0.10}, {spot * 5.0}] reaches "
+            f"|delta| = {target_abs_delta} for {side}"
+        )
+    return strike

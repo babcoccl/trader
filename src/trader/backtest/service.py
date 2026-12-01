@@ -25,6 +25,7 @@ from trader.backtest import engine, subsidy
 from trader.backtest.costs import CostModel
 from trader.backtest.sleeves import (
     CANDIDATE_PRESETS,
+    FUNDING_INTERVALS_PER_DAY,
     cross_sectional_momentum_weights,
 )
 from trader.strategy import regime
@@ -587,14 +588,40 @@ def _execute_candidate(
         result = engine.run_weights(
             opens, closes, weights, cost, band=band, start=start, end=params.end_date
         )
-        if p.get("include_funding_pnl") and funding_pnl is not None:
-            # Daily funding cashflow of the short leg (signal day t-1 applies at t).
-            cf = funding_pnl.shift(1).reindex(result.equity.index).fillna(0.0)
+        if (
+            p.get("include_funding_pnl")
+            and funding_pnl is not None
+            and result.held_weights is not None
+            and not funding_df.empty
+        ):
+            # Funding accrues on the post-band short weights actually held
+            # each day, not the pre-band targets. funding_daily.csv holds
+            # the daily mean of the rolling 8h rate, so the 24h cashflow is
+            # rate * FUNDING_INTERVALS_PER_DAY: a short earns it when the
+            # rate is positive.
+            held_short = result.held_weights.clip(upper=0.0)
+            cf = pd.Series(0.0, index=result.equity.index)
+            for s in held_short.columns:
+                if s in funding_df.columns:
+                    cf += (
+                        -held_short[s]
+                        * funding_df[s].reindex(result.equity.index).fillna(0.0)
+                        * FUNDING_INTERVALS_PER_DAY
+                    )
             result.equity = result.equity * (1 + cf).cumprod()
         if float(p.get("idle_cash_apy", 0.0)):
-            # Idle cash earns a simple daily yield on the uninvested share.
+            # Idle cash earns a simple daily yield on the uninvested share,
+            # measured on gross exposure: shorts and hedged collateral are
+            # still deployed capital and earn nothing.
             apy = float(p["idle_cash_apy"]) / engine.ANN
-            result.equity = result.equity * (1 + apy * (1 - result.exposure)).cumprod()
+            gross = (
+                result.gross_exposure
+                if result.gross_exposure is not None
+                else result.exposure.abs()
+            )
+            result.equity = (
+                result.equity * (1 + apy * (1.0 - gross).clip(lower=0.0)).cumprod()
+            )
     else:
         bars = _resample(intraday or {}, str(p["bar_tf"]))
         bars = {
@@ -676,7 +703,13 @@ def _execute_candidate(
         prices,
         primary,
         opens=opens if preset["kind"] != "intraday" else None,
-        closes=closes if preset["kind"] != "intraday" else None,
+        # Intraday runs still get daily closes so oos_regimes, G2 and G6
+        # score against real regime labels and daily returns.
+        closes=(
+            closes
+            if preset["kind"] != "intraday"
+            else dcloses[available or ["BTC-USD", "ETH-USD"]]
+        ),
         combined=combined,
         tier=tier,
         data_status="ok",
@@ -837,14 +870,22 @@ def _compact(
         "full": _split_stats(result, 1.0, None, None),
     }
 
-    rets = equity.pct_change().fillna(0.0)
+    # Regime attribution runs on a daily grid: intraday equity is resampled
+    # to daily closes so regime days (not bars) drive days_pct, and trades
+    # match their calendar day.
+    eq_regimes = equity
+    if len(equity) > 1:
+        step_secs = float(equity.index.to_series().diff().dt.total_seconds().median())
+        if step_secs < 86400:
+            eq_regimes = equity.resample("1D").last().dropna()
+    rets = eq_regimes.pct_change().fillna(0.0)
     oos = rets.loc["2022-01-01":]
     oos_regimes: dict[str, dict[str, float]] = {}
     if closes is not None and not oos.empty:
         from trader.backtest.sleeves import regime_anchor, rules_on
 
         on = rules_on(regime_anchor(closes))
-        labels = on.map(regime.trend).reindex(equity.index)
+        labels = on.map(regime.trend).reindex(eq_regimes.index)
         for label in ("uptrend", "mixed", "downtrend"):
             mask = labels.loc["2022-01-01":] == label
             days = oos[mask]
@@ -852,7 +893,7 @@ def _compact(
                 t
                 for t in result.trades
                 if t["date"] >= pd.Timestamp("2022-01-01")
-                and bool(mask.get(t["date"], False))
+                and bool(mask.get(pd.Timestamp(t["date"]).normalize(), False))
             ]
             oos_regimes[label] = {
                 "days_pct": len(days) / len(oos) if len(oos) else 0.0,
@@ -936,6 +977,18 @@ def _compact(
         oos_w = held.reindex(oos_idx)
         placebo_p = placebo_pvalue(oos_rets, oos_w)
         gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+    elif closes is not None and opens is None and not result.weights.empty:
+        # Intraday: no opens, so daily-mean held weights are permuted
+        # against close-to-close daily returns on the OOS window.
+        daily_w = result.weights.resample("1D").mean()
+        oos_daily_idx = daily_w.index[daily_w.index >= pd.Timestamp("2022-01-01")]
+        if len(oos_daily_idx) > 30:
+            daily_w = daily_w.reindex(oos_daily_idx).fillna(0.0)
+            oos_rets = closes[daily_w.columns].pct_change().reindex(oos_daily_idx)
+            placebo_p = placebo_pvalue(oos_rets, daily_w)
+            gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+        else:
+            gates["G6_PLACEBO"] = "INFO"
     else:
         gates["G6_PLACEBO"] = "INFO"
 
@@ -980,7 +1033,102 @@ def _compact(
         )
         compact["combined"] = combo_stats
 
+    if params.combine_core:
+        combined_core = _combine_core(params, result)
+        if combined_core is not None:
+            compact["combined_core"] = combined_core
+
     return compact
+
+
+def _combine_core(
+    params: BacktestParams, result: engine.BacktestResult
+) -> dict[str, float] | None:
+    """Core-satellite blend against the locked-in regime_composite baseline.
+
+    Reruns the paper core (regime_composite on BTC/ETH, adv2_spot maker,
+    mixed_mode=dip, downtrend_mode=cash, idle_cash_apy=4%) over the
+    candidate's window, aligns both curves on shared OOS daily closes and
+    blends daily returns ``w * r_core + (1 - w) * r_alt``.
+    """
+    idx0 = result.equity.index
+    if len(idx0) == 0:
+        return None
+    core = _execute_candidate(
+        params.model_copy(
+            update={
+                "strategy_sleeve": "regime_composite",
+                "asset_universe": ["BTC-USD", "ETH-USD"],
+                "start_date": str(idx0[0].date()),
+                "end_date": str(idx0[-1].date()),
+                "fee_tier": "adv2_spot",
+                "execution_mode": "maker",
+                "extra_params": {},
+                "params": {
+                    "rule_set": "50_200",
+                    "vol_target": 0.40,
+                    "rebalance_band": 0.20,
+                    "mixed_mode": "dip",
+                    "downtrend_mode": "cash",
+                    "idle_cash_apy": 0.04,
+                },
+                "combine_trend": False,
+                "combine_core": False,
+                "include_series": True,
+            }
+        )
+    )
+    core_eq = pd.Series(
+        {pd.Timestamp(pt.timestamp): float(pt.equity) for pt in core.timeseries_data},
+        dtype=float,
+    ).sort_index()
+    if core_eq.empty:
+        return None
+
+    cand = result.equity
+    if len(cand) > 1:
+        step = float(cand.index.to_series().diff().dt.total_seconds().median())
+        if step < 86400:
+            cand = cand.resample("1D").last().dropna()
+    idx = core_eq.index.intersection(cand.index)
+    idx = idx[idx >= pd.Timestamp("2022-01-01")]
+    if len(idx) < 2:
+        return None
+    rr = (
+        pd.concat(
+            [core_eq.pct_change(), cand.pct_change()], axis=1, keys=["core", "alt"]
+        )
+        .loc[idx]
+        .dropna()
+    )
+    if rr.empty:
+        return None
+
+    w = float(params.core_weight)
+    r_combo = w * rr["core"] + (1.0 - w) * rr["alt"]
+    combo_eq = (1.0 + r_combo).cumprod()
+    years = _elapsed_years(r_combo.index)
+    oos_cagr = float(combo_eq.iloc[-1] ** (1 / years) - 1) if years > 0 else 0.0
+    oos_max_dd = float((combo_eq / combo_eq.cummax() - 1).min())
+    oos_calmar = oos_cagr / abs(oos_max_dd) if oos_max_dd else 0.0
+
+    core_oos = (1.0 + rr["core"]).cumprod()
+    core_cagr = float(core_oos.iloc[-1] ** (1 / years) - 1) if years > 0 else 0.0
+    core_dd = float((core_oos / core_oos.cummax() - 1).min())
+    core_calmar = core_cagr / abs(core_dd) if core_dd else 0.0
+
+    corr = float(rr["core"].corr(rr["alt"]))
+    if np.isnan(corr):  # zero variance on either leg
+        corr = 0.0
+    return {
+        "core_weight": w,
+        "oos_cagr": oos_cagr,
+        "oos_max_dd": oos_max_dd,
+        "oos_calmar": oos_calmar,
+        "core_oos_calmar": core_calmar,
+        "calmar_delta": oos_calmar - core_calmar,
+        "oos_corr": corr,
+    }
 
 
 def _report(compact: dict[str, Any]) -> str:
@@ -1031,6 +1179,14 @@ def _report(compact: dict[str, Any]) -> str:
             f"combined+subsidy: cagr {c['cagr']:.1%} maxdd {c['max_dd']:.1%} "
             f"calmar {c['calmar']:.2f} avg30dvol ${c['avg_30d_vol']:.0f} "
             f"subsidy_saved_yr ${c['est_subsidy_saved_yr']:.0f}"
+        )
+    if "combined_core" in compact:
+        c = compact["combined_core"]
+        rows.append(
+            f"combined_core: w {c['core_weight']:.2f} oos cagr {c['oos_cagr']:.1%} "
+            f"maxdd {c['oos_max_dd']:.1%} calmar {c['oos_calmar']:.2f} "
+            f"(core {c['core_oos_calmar']:.2f}, delta {c['calmar_delta']:+.2f}) "
+            f"corr {c['oos_corr']:.2f}"
         )
     rows.append("gates: " + ", ".join(f"{k}={v}" for k, v in g.items()))
     rows.append("")

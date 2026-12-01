@@ -355,6 +355,10 @@ class BacktestParams(BaseModel):
     execution_mode: Literal["maker", "taker", "mixed"] = "maker"
     params: dict[str, Any] = Field(default_factory=dict)
     combine_trend: bool = False
+    # Core-satellite blend: mix (1 - core_weight) of the candidate with
+    # core_weight of the locked-in regime_composite baseline.
+    combine_core: bool = False
+    core_weight: float = Field(default=0.80, gt=0.0, lt=1.0)
     include_series: bool = True
 
     @field_validator("start_date", "end_date")

@@ -27,6 +27,11 @@ from trader.strategy.sleeves import (
 
 BTC = "BTC-USD"
 
+# Deribit's ``interest_8h`` is a rolling 8-hour funding rate;
+# ``funding_daily.csv`` stores its daily mean, so the 24-hour funding
+# cashflow is ``FUNDING_INTERVALS_PER_DAY * rate``.
+FUNDING_INTERVALS_PER_DAY: float = 3.0
+
 
 def regime_anchor(closes: pd.DataFrame) -> pd.Series:
     """The series regime labels are computed on: BTC-USD when present."""

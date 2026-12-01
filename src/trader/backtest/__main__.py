@@ -49,6 +49,8 @@ def main() -> None:
     )
     parser.add_argument("--params", help="JSON dict of preset param overrides")
     parser.add_argument("--combine-trend", action="store_true")
+    parser.add_argument("--combine-core", action="store_true")
+    parser.add_argument("--core-weight", type=float, default=0.80)
     parser.add_argument("--sweep-all", action="store_true")
     parser.add_argument(
         "--format", choices=["compact", "json", "full"], default="compact"
@@ -130,6 +132,8 @@ def main() -> None:
                     starting_capital=args.capital,
                     execution_mode=args.exec_mode,
                     combine_trend=args.combine_trend,
+                    combine_core=args.combine_core,
+                    core_weight=args.core_weight,
                 )
             )
         )
@@ -156,6 +160,8 @@ def main() -> None:
             execution_mode=args.exec_mode,
             params=json.loads(args.params) if args.params else {},
             combine_trend=args.combine_trend,
+            combine_core=args.combine_core,
+            core_weight=args.core_weight,
         )
     )
     if args.format == "json":

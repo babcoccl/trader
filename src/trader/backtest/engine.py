@@ -76,6 +76,10 @@ class BacktestResult:
     # Post-band weights actually held each day (set by run_weights; None
     # elsewhere): the series the placebo gate permutes.
     held_weights: pd.DataFrame | None = field(default=None, repr=False)
+    # Sum of |position value| / equity per bar: the share of capital
+    # actually invested. Shorts and hedged books count fully, unlike the
+    # net ``exposure``. None means "use |exposure|".
+    gross_exposure: pd.Series | None = field(default=None, repr=False)
 
     def stats(
         self, start: str | None = None, end: str | None = None
@@ -163,6 +167,7 @@ def run_weights(
     turnover = pd.Series(0.0, index=idx)
     held: list[dict[str, float]] = []
     exposure = pd.Series(index=idx, dtype=float)
+    gross_exposure = pd.Series(index=idx, dtype=float)
     fee_rate = cost.taker_fee + cost.slippage
     trades: list[TradeFill] = []
     basis = {s: 0.0 for s in symbols}
@@ -251,6 +256,12 @@ def run_weights(
         value = sum(units[s] * c[s] for s in symbols if not math.isnan(c[s]))
         equity[day] = cash + value
         exposure[day] = value / equity[day] if equity[day] != 0 else np.nan
+        gross_exposure[day] = (
+            sum(abs(units[s] * c[s]) for s in symbols if not math.isnan(c[s]))
+            / equity[day]
+            if equity[day] != 0
+            else np.nan
+        )
 
     return BacktestResult(
         equity=equity,
@@ -260,6 +271,7 @@ def run_weights(
         trades=trades,
         nav_equity=equity,
         held_weights=pd.DataFrame(held, index=idx),
+        gross_exposure=gross_exposure,
     )
 
 
@@ -419,6 +431,8 @@ def run_intraday_flush_mr(
         weights=weights,
         turnover=turnover / equity,
         exposure=exposure,
+        # Long-only book: gross exposure equals net exposure.
+        gross_exposure=exposure,
         trades=trades,
         nav_equity=equity,
     )

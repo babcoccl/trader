@@ -42,8 +42,9 @@ Wave 1 — Clean Harness + Vol Data & Factor Gate
     │           (Clears G1–G6? → Real 2yr IBIT chain check + Family B leg)
     │
     └──▶ Wave 3 — #2 Alternative Track (Parallelizable anytime after P2.1)
-           P2.7 (Bidirectional CFM perp flush/squeeze MR)
+           P2.7 (Bidirectional CFM perp flush/squeeze MR) [KILLED: -1.88 OOS Sharpe]
            P2.8 (US session-flow / ETF-window CFM perp sleeve)
+           P2.9 (4h Volatility-expansion breakout CFM perp sleeve)
 ```
 
 ### Recommended Devin Skills per Spec
@@ -57,6 +58,7 @@ Wave 1 — Clean Harness + Vol Data & Factor Gate
 | `P2.6` | `devin/p2.6-vol-vrp-condor` | `caveman`, `caveman-compress`, `ponytail` | ~190 LOC + tests |
 | `P2.7` | `devin/p2.7-intraday-flush-perp` | `caveman`, `ponytail` | ~180 LOC + tests |
 | `P2.8` | `devin/p2.8-intraday-session-flow` | `caveman`, `ponytail` | ~160 LOC + tests |
+| `P2.9` | `devin/p2.9-intraday-vol-breakout` | `caveman`, `ponytail` | ~180 LOC + tests |
 
 ---
 
@@ -517,18 +519,76 @@ Wave 1 — Clean Harness + Vol Data & Factor Gate
   - `engine.run_intraday_session_flow(bars: dict[str, pd.DataFrame], daily_signal: pd.DataFrame, cost: CostModel, *, entry_hour_utc: int = 13, exit_hour_utc: int = 21, max_weight: float = 0.50, weekdays_only: bool = True) -> BacktestResult`:
     - Operates on 1h bars (`bars`). Shift `daily_signal` by 1 calendar day (`shift(1)`) so day `D` session reads only `<= D-1`.
     - On each eligible UTC date (`day_of_week < 5` if `weekdays_only`):
-      - Open at `open` of bar `hour == entry_hour_utc` with per-symbol signed weight `(sig[s] / n_active) * max_weight`, paying `cost.taker_fee + cost.slippage`.
-      - Close flat at `close` of bar `hour == exit_hour_utc - 1` (the `20:00..21:00 UTC` bar close), paying `cost.taker_fee + cost.slippage`.
+      - Open at `open` of bar `hour == entry_hour_utc` with per-symbol signed weight `(sig[s] / n_active) * max_weight`, paying `cost.taker_fee + cost.slippage`, emitting `TradeFill(..., closing=False)`.
+      - Close flat at `close` of bar `hour == exit_hour_utc - 1` (the `20:00..21:00 UTC` bar close), paying `cost.taker_fee + cost.slippage`, emitting `TradeFill(..., closing=True)`.
       - Outside `[entry_hour_utc, exit_hour_utc)` and on weekends, position is strictly `0.0` (`exposure == 0.0`, `gross_exposure == 0.0`).
-  - Preset `"intraday_session_flow"` in `CANDIDATE_PRESETS` (`kind: "intraday"`, `requires: ["intraday", "external_factors"]`, `default_fee_tier: "adv2_fut"`, defaults: `mode="premium_cond"`, `z_threshold=0.5`, `allow_short=True`, `regime_filter="all"`, `entry_hour_utc=13`, `exit_hour_utc=21`, `max_weight=0.50`, `weekdays_only=True`).
+  - Preset `"intraday_session_flow"` in `CANDIDATE_PRESETS` (`kind: "intraday"`, `requires: ["intraday", "external_factors"]`, `default_fee_tier: "adv2_fut"`, defaults: `mode="premium_cond"`, `z_threshold=0.5`, `allow_short=True`, `regime_filter="all"`, `entry_hour_utc=13`, `exit_hour_utc=21`, `max_weight=0.50`, `weekdays_only=True`). Parse `allow_short` and `weekdays_only` via `_as_bool()` in `service.py`.
 - **Steps:**
-  1. Implement `session_flow_signal()` in `sleeves.py` and `run_intraday_session_flow()` in `engine.py`.
+  1. Implement `session_flow_signal()` in `sleeves.py` and `run_intraday_session_flow()` in `engine.py` (using `closing=False/True` on `TradeFill` so `_closing_fills` scores short covers accurately).
   2. Wire `"intraday_session_flow"` in `service._execute_candidate()` (always using 1h bars, no 4h resample).
   3. Add unit tests in `tests/backtest/test_session_flow.py`.
 - **Tests (`tests/backtest/test_session_flow.py`):**
   - Zero overnight and weekend exposure: `gross_exposure == 0.0` for all bars with `hour < entry_hour_utc`, `hour >= exit_hour_utc`, or `day_of_week >= 5`.
-  - Exact P&L arithmetic on a 5-day synthetic 1h fixture with known `taker_fee + slippage`.
+  - Exact P&L arithmetic on a 5-day synthetic 1h fixture with known `taker_fee + slippage` (including a profitable short session confirming `win_rate == 1.0` and `avg_trade_bps > 0`).
+  - Positive-control string-bool test: synthetic negative-premium fixture opens a short with `allow_short="true"` and opens zero shorts with `allow_short="false"`.
   - Causality test: mutating `external_factors` on day `D` does not change day `D`'s US session trades (only `D+1`).
   - End-to-end `execute_backtest("intraday_session_flow", fee_tier="adv2_fut", execution_mode="taker", combine_core=True)` returns all 6 gates + `combined_core`.
 - **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR pastes CLI output for both `mode="unconditional_long"` and `mode="premium_cond"` at `adv2_fut` (`--exec-mode taker`) with `--combine-core`.
 - **Out of scope:** Sub-hour bars, live scheduling, or order execution.
+
+---
+
+### P2.9 4h volatility-expansion breakout CFM perp sleeve (`intraday_vol_breakout_perp`)
+
+- **Goal:** Directly test the falsifiable momentum-continuation hypothesis revealed by `P2.7`'s `-1.88` OOS Sharpe (`~-30 bps/trade` gross across 863 trades, `-0.03` correlation to `regime_composite`): when BTC/ETH bursts through `prev_close ± entry_atr_mult * ATR` on a 4h bar, does trading **with** the breakout impulse survive honest taker stop-entry slippage, conservative worst-case intrabar stops, and `G6_PLACEBO`?
+- **Depends on:** `P2.7` (reuses `TradeFill.closing`, `_closing_fills()`, and `_as_bool()`).
+- **Devin skills:** `caveman`, `ponytail`.
+- **Files:**
+  - `src/trader/backtest/engine.py`
+  - `src/trader/backtest/sleeves.py`
+  - `src/trader/backtest/service.py`
+  - `tests/backtest/test_intraday_breakout.py`
+- **Interfaces:**
+  - `engine.run_intraday_vol_breakout_perp(...) -> BacktestResult` (new function in `engine.py`; do **not** modify `run_intraday_flush_mr` or `run_intraday_flush_perp`):
+    ```python
+    def run_intraday_vol_breakout_perp(
+        bars: dict[str, pd.DataFrame],
+        cost: CostModel,
+        funding_daily: pd.DataFrame | None = None,
+        *,
+        entry_mode: Literal["intrabar_stop", "close_confirm"] = "intrabar_stop",
+        allow_short: bool = True,
+        atr_period: int = 14,
+        entry_atr_mult: float = 2.5,
+        target_atr_mult: float = 2.0,
+        stop_atr_mult: float = 1.0,
+        max_hold_bars: int = 6,
+        max_weight: float = 0.25,
+        entry_slippage_bps: float = 5.0,
+        bars_per_day: int = 6,
+        daily_gate: pd.Series | None = None,
+    ) -> BacktestResult:
+    ```
+    - **Exact conservative bar-by-bar rules (zero fantasy fills):**
+      1. Causal `T-1` triggers: `long_trigger = prev_close + entry_atr_mult * atr_prev`; `short_trigger = prev_close - entry_atr_mult * atr_prev`. If `daily_gate` is provided, allow entries only when `daily_gate` on `(ts.normalize() - 1 day)` is True. Never re-enter a symbol on the same bar it just exited.
+      2. **Eligibility before touch check:** `long_eligible = True`, `short_eligible = allow_short`.
+         - If `entry_mode == "intrabar_stop"`: `long_touched = long_eligible and bool(bar["high"] >= long_trigger)` and `short_touched = short_eligible and bool(bar["low"] <= short_trigger)`. Skip if both eligible triggers touch in the same bar (`if long_touched and short_touched: continue`). Entry fill price is adverse-slipped stop price: `fill = long_trigger * (1 + slip)` (long) or `short_trigger * (1 - slip)` (short), capped inside `[bar["low"], bar["high"]]`? **Exact rule:** `min(bar["high"], long_trigger * (1 + slip))` if `bar["open"] < long_trigger` else `bar["open"] * (1 + slip)` (handles gap-open through trigger honestly!), symmetric for shorts (`max(bar["low"], short_trigger * (1 - slip))` if `bar["open"] > short_trigger` else `bar["open"] * (1 - slip)`), where `slip = entry_slippage_bps / 10_000`. Charge **`cost.taker_fee + cost.slippage`** on entry!
+         - If `entry_mode == "close_confirm"` (zero intrabar ambiguity check!): `long_touched = long_eligible and bool(bar["close"] >= long_trigger)`, `short_touched = short_eligible and bool(bar["close"] <= short_trigger)`. Fill at `bar["close"]` paying `cost.taker_fee + cost.slippage` + adverse `entry_slippage_bps` (`bar["close"] * (1 + side * slip)`).
+      3. **Worst-case exit ordering:**
+         - `stop = fill - side * stop_atr_mult * atr_prev`, `tp = fill + side * target_atr_mult * atr_prev`.
+         - On the entry bar (`held == 0`): **take-profit is NEVER allowed**; for `"intrabar_stop"`, **stop-loss IS checked** against the bar's adverse extreme (`bar["low"] <= stop` for long, `bar["high"] >= stop` for short, exiting at `stop` with taker fee + slippage). For `"close_confirm"`, position opens at bar `close`, so exits begin on bar `i + 1`.
+         - On subsequent bars (`held >= 1`): check in strict priority: (1) **stop-loss first** (`taker_fee + slippage`), (2) **take-profit** (`maker_fee` resting TP limit with `5 bps` trade-through, or `taker_fee + slippage` — **use conservative `cost.maker_fee` with `5 bps` trade-through** since TP is a resting limit placed *after* entry!), (3) `held >= max_hold_bars` close at `bar["close"]` (`taker_fee + slippage`).
+      4. **Funding & ledger:** identical signed-units ledger, `TradeFill(..., closing=False/True)`, `rate_8h * 3.0 / bars_per_day` funding accrual, and `exposure` / `gross_exposure` / `weights` / `held_weights` as `run_intraday_flush_perp()`.
+  - Preset `"intraday_vol_breakout_perp"` in `CANDIDATE_PRESETS` (`kind: "intraday"`, `requires: ["intraday", "funding"]`, `default_fee_tier: "adv2_fut"`, defaults: `bar_tf="4h"`, `entry_mode="intrabar_stop"`, `allow_short=True`, `atr_period=14`, `entry_atr_mult=2.5`, `target_atr_mult=2.0`, `stop_atr_mult=1.0`, `max_hold_hours=24`, `max_weight=0.25`, `entry_slippage_bps=5.0`, `regime_filter="all"`). Parse `allow_short` via `_as_bool()`.
+- **Steps:**
+  1. Implement `run_intraday_vol_breakout_perp()` in `engine.py`.
+  2. Register `"intraday_vol_breakout_perp"` in `sleeves.py` and dispatch in `service._execute_candidate()`.
+  3. Add unit tests in `tests/backtest/test_intraday_breakout.py`.
+- **Tests (`tests/backtest/test_intraday_breakout.py`):**
+  - Worst-case intrabar test: on entry bar (`intrabar_stop`) touching trigger AND stop AND TP, position exits at **stop** (never TP); on a subsequent bar touching both stop and TP, **stop wins**.
+  - `"close_confirm"` mode: bar whose `high` pierces trigger but `close < trigger` does NOT enter; bar closing `>= trigger` enters at `close` and never exits on the entry bar.
+  - Short breakout + profitable cover reports `win_rate == 1.0` and `avg_trade_bps > 0`; positive-control synthetic test verifies `allow_short="true"` opens a short and `allow_short="false"` opens zero shorts.
+  - Causality test: mutating bars after `t` leaves `equity[:t]` and trades `<= t` identical.
+  - End-to-end `execute_backtest("intraday_vol_breakout_perp", fee_tier="adv2_fut", execution_mode="taker", combine_core=True)` returns all 6 gates + `combined_core`.
+- **Done when:** Checks pass (`ruff`, `mypy --strict`, `pytest`); PR pastes CLI reports at `adv2_fut` (`--exec-mode taker`) with `--combine-core` for **both** `entry_mode="intrabar_stop"` and `entry_mode="close_confirm"`.
+- **Out of scope:** Parameter grid search, trailing stops, or SOL/XRP intraday data.

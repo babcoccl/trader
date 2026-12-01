@@ -984,7 +984,13 @@ def _compact(
         oos_daily_idx = daily_w.index[daily_w.index >= pd.Timestamp("2022-01-01")]
         if len(oos_daily_idx) > 30:
             daily_w = daily_w.reindex(oos_daily_idx).fillna(0.0)
-            oos_rets = closes[daily_w.columns].pct_change().reindex(oos_daily_idx)
+            # The intraday book can hold symbols the requested daily-closes
+            # subset lacks (single-asset runs): missing returns read as 0.
+            oos_rets = (
+                closes.reindex(columns=daily_w.columns)
+                .pct_change()
+                .reindex(oos_daily_idx)
+            )
             placebo_p = placebo_pvalue(oos_rets, daily_w)
             gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
         else:
@@ -1054,30 +1060,36 @@ def _combine_core(
     idx0 = result.equity.index
     if len(idx0) == 0:
         return None
-    core = _execute_candidate(
-        params.model_copy(
-            update={
-                "strategy_sleeve": "regime_composite",
-                "asset_universe": ["BTC-USD", "ETH-USD"],
-                "start_date": str(idx0[0].date()),
-                "end_date": str(idx0[-1].date()),
-                "fee_tier": "adv2_spot",
-                "execution_mode": "maker",
-                "extra_params": {},
-                "params": {
-                    "rule_set": "50_200",
-                    "vol_target": 0.40,
-                    "rebalance_band": 0.20,
-                    "mixed_mode": "dip",
-                    "downtrend_mode": "cash",
-                    "idle_cash_apy": 0.04,
-                },
-                "combine_trend": False,
-                "combine_core": False,
-                "include_series": True,
-            }
+    try:
+        core = _execute_candidate(
+            params.model_copy(
+                update={
+                    "strategy_sleeve": "regime_composite",
+                    "asset_universe": ["BTC-USD", "ETH-USD"],
+                    "start_date": str(idx0[0].date()),
+                    "end_date": str(idx0[-1].date()),
+                    "fee_tier": "adv2_spot",
+                    "execution_mode": "maker",
+                    "extra_params": {},
+                    "params": {
+                        "rule_set": "50_200",
+                        "vol_target": 0.40,
+                        "rebalance_band": 0.20,
+                        "mixed_mode": "dip",
+                        "downtrend_mode": "cash",
+                        "idle_cash_apy": 0.04,
+                    },
+                    "combine_trend": False,
+                    "combine_core": False,
+                    "include_series": True,
+                }
+            )
         )
-    )
+    except ValueError:
+        # Intraday bars can extend past the daily fixture's coverage: the
+        # core leg then has no prices and the blend is skipped, keeping the
+        # standalone result.
+        return None
     core_eq = pd.Series(
         {pd.Timestamp(pt.timestamp): float(pt.equity) for pt in core.timeseries_data},
         dtype=float,
@@ -1094,13 +1106,13 @@ def _combine_core(
     idx = idx[idx >= pd.Timestamp("2022-01-01")]
     if len(idx) < 2:
         return None
-    rr = (
-        pd.concat(
-            [core_eq.pct_change(), cand.pct_change()], axis=1, keys=["core", "alt"]
-        )
-        .loc[idx]
-        .dropna()
-    )
+    r_core = core_eq.pct_change()
+    r_alt = cand.pct_change()
+    # Seed each series' first return against its starting equity so a run
+    # starting out-of-sample keeps its opening day's P&L in the blend.
+    r_core.iloc[0] = core_eq.iloc[0] / float(params.starting_capital) - 1.0
+    r_alt.iloc[0] = cand.iloc[0] - 1.0
+    rr = pd.concat([r_core, r_alt], axis=1, keys=["core", "alt"]).loc[idx].dropna()
     if rr.empty:
         return None
 

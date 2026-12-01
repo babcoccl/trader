@@ -823,15 +823,21 @@ def _execute_candidate(
     weights_cache: _WeightsCache | None = None,
 ) -> BacktestResult:
     """Run one of the four contained candidate presets."""
-    from trader.backtest.costs import tier_cost_model
+    from trader.backtest.costs import ExecutionMode, tier_cost_model
 
     sleeve = params.strategy_sleeve
     preset = CANDIDATE_PRESETS[sleeve]
     p = {**preset["defaults"], **params.extra_params, **params.params}
-    # Echo the effective params in the compact summary.
-    params = params.model_copy(update={"extra_params": p})
+    exec_mode = cast(
+        ExecutionMode,
+        params.execution_mode
+        if "execution_mode" in params.model_fields_set
+        else preset.get("default_execution_mode", params.execution_mode),
+    )
+    # Echo the effective params and execution mode in the compact summary.
+    params = params.model_copy(update={"extra_params": p, "execution_mode": exec_mode})
     tier = params.fee_tier or preset.get("default_fee_tier", "adv2_spot")
-    cost = tier_cost_model(tier, params.execution_mode)
+    cost = tier_cost_model(tier, exec_mode)
 
     needs = preset["requires"]
     # regime_composite only needs factors_daily.csv in premium mixed mode;
@@ -994,10 +1000,15 @@ def _execute_candidate(
                 result.equity * (1 + apy * (1.0 - gross).clip(lower=0.0)).cumprod()
             )
     else:
-        bars = _resample(intraday or {}, str(p["bar_tf"]))
+        # session_flow always runs on raw 1h bars, never the 4h resample.
+        raw = (
+            intraday or {}
+            if sleeve == "intraday_session_flow"
+            else _resample(intraday or {}, str(p["bar_tf"]))
+        )
         bars = {
             s: f.loc[params.start_date : params.end_date]
-            for s, f in bars.items()
+            for s, f in raw.items()
             if s in [f"{a}-USD" for a in ("BTC", "ETH")]
         }
         bars = {s: f for s, f in bars.items() if not f.empty}
@@ -1006,8 +1017,35 @@ def _execute_candidate(
                 params,
                 f"no intraday bars between {params.start_date} and {params.end_date}",
             )
-        bars_per_day = {"1h": 24, "4h": 6}[str(p["bar_tf"])]
-        if sleeve == "intraday_flush_perp":
+        bars_per_day = {"1h": 24, "4h": 6}[str(p.get("bar_tf", "1h"))]
+        if sleeve == "intraday_session_flow":
+            bars = {s: f for s, f in bars.items() if s in set(params.asset_universe)}
+            if not bars:
+                return _missing_data_result(
+                    params,
+                    f"no intraday bars for {params.asset_universe} between "
+                    f"{params.start_date} and {params.end_date}",
+                )
+            from trader.backtest.sleeves import session_flow_signal
+
+            signal = session_flow_signal(
+                closes,
+                external_df,
+                mode=cast(Any, str(p["mode"])),
+                z_threshold=float(p["z_threshold"]),
+                allow_short=_as_bool(p["allow_short"]),
+                regime_filter=str(p["regime_filter"]),
+            )
+            result = engine.run_intraday_session_flow(
+                bars,
+                signal,
+                cost,
+                entry_hour_utc=int(p["entry_hour_utc"]),
+                exit_hour_utc=int(p["exit_hour_utc"]),
+                max_weight=float(p["max_weight"]),
+                weekdays_only=_as_bool(p["weekdays_only"]),
+            )
+        elif sleeve == "intraday_flush_perp":
             bars = {s: f for s, f in bars.items() if s in set(params.asset_universe)}
             if not bars:
                 return _missing_data_result(
@@ -1124,6 +1162,7 @@ def _execute_candidate(
         tier=tier,
         data_status="ok",
         weights_cache=weights_cache,
+        intraday_bars=bars if sleeve == "intraday_session_flow" else None,
     )
 
 
@@ -1299,6 +1338,7 @@ def _compact(
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
+    intraday_bars: dict[str, pd.DataFrame] | None = None,
     options_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     metric_result = _nav_only(result) if options_payload is not None else result
@@ -1471,6 +1511,24 @@ def _compact(
         oos_w = held.reindex(oos_idx)
         placebo_p = placebo_pvalue(oos_rets, oos_w)
         gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+    elif intraday_bars is not None and opens is None and not held.empty:
+        # Session-flow: permute bar-level active weights (including 1-bar
+        # sessions) against exact 1h open->close bar returns, isolating
+        # returns inside the session window rather than full-day moves.
+        oos_bar_idx = held.index[held.index >= pd.Timestamp("2022-01-01")]
+        shared = [c for c in held.columns if c in intraday_bars]
+        if len(oos_bar_idx) > 30 and shared:
+            oos_bar_rets = pd.DataFrame(
+                {
+                    s: (intraday_bars[s]["close"] / intraday_bars[s]["open"] - 1.0)
+                    for s in shared
+                }
+            ).reindex(oos_bar_idx)
+            oos_bar_w = held[shared].reindex(oos_bar_idx).fillna(0.0)
+            placebo_p = placebo_pvalue(oos_bar_rets, oos_bar_w)
+            gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+        else:
+            gates["G6_PLACEBO"] = "INFO"
     elif closes is not None and opens is None and not result.weights.empty:
         # Intraday: no opens, so daily-mean held weights are permuted
         # against close-to-close daily returns on the OOS window.
@@ -1798,6 +1856,7 @@ def _wrap_result(
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
+    intraday_bars: dict[str, pd.DataFrame] | None = None,
     options_payload: dict[str, Any] | None = None,
 ) -> BacktestResult:
     compact = _compact(
@@ -1808,8 +1867,9 @@ def _wrap_result(
         combined,
         tier,
         data_status,
-        weights_cache,
-        options_payload,
+        weights_cache=weights_cache,
+        intraday_bars=intraday_bars,
+        options_payload=options_payload,
     )
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)

@@ -1143,6 +1143,8 @@ def _split_stats(
             "fee_drag_yr": fee_drag / years,
         }
     )
+    if not np.isfinite(stats["sharpe"]):
+        stats["sharpe"] = 0.0
     return stats
 
 

@@ -280,6 +280,7 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 FUNDING_CSV = DATA_DIR / "funding_daily.csv"
 INTRADAY_CSV = DATA_DIR / "btc_eth_intraday_1h.csv"
 FACTORS_CSV = DATA_DIR / "factors_daily.csv"
+VOL_INDEX_CSV = DATA_DIR / "vol_index_daily.csv"
 
 
 def load_funding(path: Path = FUNDING_CSV) -> pd.DataFrame | None:
@@ -294,6 +295,16 @@ def load_factors(path: Path = FACTORS_CSV) -> pd.DataFrame | None:
 
     Columns ``date, cb_btc_close, cb_eth_close, stablecoin_mcap_usd,
     btc_etf_flow_musd, eth_etf_flow_musd``. None if absent.
+    """
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["date"]).set_index("date")
+
+
+def load_vol_index(path: Path = VOL_INDEX_CSV) -> pd.DataFrame | None:
+    """Daily Deribit DVOL, columns ``date, <SYM>-USD_dvol_{open,high,low,close}``.
+
+    Decimal annualized implied vol; None if absent.
     """
     if not path.exists():
         return None
@@ -322,6 +333,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("funding", FUNDING_CSV),
         ("intraday", INTRADAY_CSV),
         ("external_factors", FACTORS_CSV),
+        ("vol_index", VOL_INDEX_CSV),
     ):
         if not path.exists():
             out[name] = {"status": "missing"}

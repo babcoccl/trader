@@ -45,7 +45,7 @@ def main() -> None:
     parser.add_argument("--preset", help="alias of --strategy")
     parser.add_argument("--fee-tier", choices=sorted(FEE_TIERS))
     parser.add_argument(
-        "--exec-mode", choices=["maker", "taker", "mixed"], default="maker"
+        "--exec-mode", choices=["maker", "taker", "mixed"], default=None
     )
     parser.add_argument("--params", help="JSON dict of preset param overrides")
     parser.add_argument("--combine-trend", action="store_true")
@@ -159,7 +159,7 @@ def main() -> None:
                     start_date=start,
                     end_date=end,
                     starting_capital=args.capital,
-                    execution_mode=args.exec_mode,
+                    **({"execution_mode": args.exec_mode} if args.exec_mode else {}),
                     combine_trend=args.combine_trend,
                     combine_core=args.combine_core,
                     core_weight=args.core_weight,
@@ -186,7 +186,7 @@ def main() -> None:
             end_date=end,
             starting_capital=args.capital,
             fee_tier=args.fee_tier,
-            execution_mode=args.exec_mode,
+            **({"execution_mode": args.exec_mode} if args.exec_mode else {}),
             params=json.loads(args.params) if args.params else {},
             combine_trend=args.combine_trend,
             combine_core=args.combine_core,

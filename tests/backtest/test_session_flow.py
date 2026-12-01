@@ -179,7 +179,8 @@ def test_causality() -> None:
     bars = {"BTC-USD": _hourly_bars(start="2024-01-01", days=40).drop(columns=[])}
     res_a = _run(bars, sig_a)
 
-    day_d = days[25]
+    day_d = days[23]  # Wednesday 2024-01-24 so D+1 (Thursday) is a trading day
+    next_day = day_d + pd.Timedelta(days=1)
     ext_mut = external.copy()
     ext_mut.loc[day_d, "cb_btc_close"] *= 5.0
     sig_b = session_flow_signal(closes, ext_mut, mode="premium_cond")
@@ -188,6 +189,10 @@ def test_causality() -> None:
     trades_a_d = [t for t in res_a.trades if t["date"].normalize() == day_d]
     trades_b_d = [t for t in res_b.trades if t["date"].normalize() == day_d]
     assert trades_a_d == trades_b_d
+
+    trades_a_d1 = [t for t in res_a.trades if t["date"].normalize() == next_day]
+    trades_b_d1 = [t for t in res_b.trades if t["date"].normalize() == next_day]
+    assert trades_a_d1 != trades_b_d1
 
 
 def test_etf_flow_mode_shorts_on_declining_flow() -> None:
@@ -283,3 +288,102 @@ def test_end_to_end() -> None:
         "G6_PLACEBO",
     }
     assert "combined_core" in c
+
+
+def test_default_execution_mode_is_taker_and_explicit_overrides(
+    tmp_path, monkeypatch
+) -> None:
+    """Default intraday_session_flow uses taker fees; explicit maker overrides."""
+    _write_csvs(tmp_path)
+    monkeypatch.setattr(service, "FIXTURE", tmp_path / "daily.csv")
+    monkeypatch.setattr(service, "INTRADAY_CSV", tmp_path / "intraday.csv")
+    monkeypatch.setattr(service, "FACTORS_CSV", tmp_path / "factors.csv")
+
+    default_res = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_session_flow",
+            asset_universe=["BTC-USD"],
+            start_date="2023-11-01",
+            end_date="2023-12-15",
+            params={"mode": "unconditional_long"},
+        )
+    )
+    assert default_res.compact_summary is not None
+    assert default_res.compact_summary["execution_mode"] == "taker"
+    assert default_res.compact_summary["fee_tier"] == "adv2_fut"
+
+    maker_res = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_session_flow",
+            asset_universe=["BTC-USD"],
+            start_date="2023-11-01",
+            end_date="2023-12-15",
+            execution_mode="maker",
+            params={"mode": "unconditional_long"},
+        )
+    )
+    assert maker_res.compact_summary is not None
+    assert maker_res.compact_summary["execution_mode"] == "maker"
+    assert float(default_res.summary_metrics.total_fees_paid) > float(
+        maker_res.summary_metrics.total_fees_paid
+    )
+
+
+def test_one_bar_session_placebo_isolates_session_returns(
+    tmp_path, monkeypatch
+) -> None:
+    """A profitable 1-bar session passes G6_PLACEBO even if off-session hours lose."""
+    didx = pd.date_range("2024-01-01", periods=15, freq="D")
+    btc_close = np.full(len(didx), 100.0)
+    pd.DataFrame(
+        {"date": didx, "BTC-USD_open": btc_close, "BTC-USD_close": btc_close}
+    ).to_csv(tmp_path / "daily.csv", index=False)
+
+    hidx = pd.date_range("2024-01-01", periods=15 * 24, freq="h")
+    opens = np.full(len(hidx), 100.0)
+    closes = np.full(len(hidx), 100.0)
+    # 20:00..21:00 UTC bar rallies +3%; 00:00..01:00 UTC drops -3%, so daily
+    # close-to-close is flat while the 1-bar session is strongly positive.
+    opens[hidx.hour == 20] = 100.0
+    closes[hidx.hour == 20] = 103.0
+    opens[hidx.hour == 0] = 103.0
+    closes[hidx.hour == 0] = 100.0
+    pd.DataFrame(
+        {
+            "timestamp": hidx,
+            "BTC-USD_open": opens,
+            "BTC-USD_high": np.maximum(opens, closes),
+            "BTC-USD_low": np.minimum(opens, closes),
+            "BTC-USD_close": closes,
+        }
+    ).to_csv(tmp_path / "intraday.csv", index=False)
+    pd.DataFrame(
+        {
+            "date": didx,
+            "cb_btc_close": btc_close,
+            "stablecoin_mcap_usd": 1.0,
+            "btc_etf_flow_musd": 0.0,
+            "eth_etf_flow_musd": 0.0,
+        }
+    ).to_csv(tmp_path / "factors.csv", index=False)
+
+    monkeypatch.setattr(service, "FIXTURE", tmp_path / "daily.csv")
+    monkeypatch.setattr(service, "INTRADAY_CSV", tmp_path / "intraday.csv")
+    monkeypatch.setattr(service, "FACTORS_CSV", tmp_path / "factors.csv")
+
+    res = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_session_flow",
+            asset_universe=["BTC-USD"],
+            start_date="2024-01-01",
+            end_date="2024-01-15",
+            params={
+                "mode": "unconditional_long",
+                "entry_hour_utc": 20,
+                "exit_hour_utc": 21,
+            },
+        )
+    )
+    assert res.compact_summary is not None
+    assert res.compact_summary["placebo_p"] < 0.05
+    assert res.compact_summary["gates"]["G6_PLACEBO"] == "PASS"

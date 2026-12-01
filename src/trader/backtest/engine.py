@@ -725,6 +725,7 @@ def run_intraday_session_flow(
     gross_exposure = pd.Series(index=idx, dtype=float)
     trades: list[TradeFill] = []
     weights_rows: dict[pd.Timestamp, dict[str, float]] = {}
+    active_weights_rows: dict[pd.Timestamp, dict[str, float]] = {}
 
     for ts in idx:
         day = ts.normalize()
@@ -784,6 +785,26 @@ def run_intraday_session_flow(
                     )
                     turnover[ts] += notional
 
+        # Record weights held during this bar (open -> close, before exits)
+        # so 1-bar sessions still carry non-zero active weights for G6.
+        e_active = cash + sum(
+            p["units"]
+            * p["side"]
+            * (float(bars[s].loc[ts, "open"]) if ts in bars[s].index else p["mark"])
+            for s, p in positions.items()
+        )
+        active_weights_rows[ts] = {
+            s: (
+                p["units"]
+                * p["side"]
+                * (float(bars[s].loc[ts, "open"]) if ts in bars[s].index else p["mark"])
+                / e_active
+                if (p := positions.get(s)) is not None and e_active
+                else 0.0
+            )
+            for s in bars
+        }
+
         # Session close: flat at the close of the ``close_hour`` bar, or at
         # the close of the symbol's first bar at or after that deadline —
         # a gap crossing midnight cannot leave a position marked outside
@@ -835,6 +856,9 @@ def run_intraday_session_flow(
         }
 
     weights = pd.DataFrame.from_dict(weights_rows, orient="index").fillna(0.0)
+    held_weights = pd.DataFrame.from_dict(active_weights_rows, orient="index").fillna(
+        0.0
+    )
     return BacktestResult(
         equity=equity,
         weights=weights,
@@ -843,5 +867,5 @@ def run_intraday_session_flow(
         gross_exposure=gross_exposure,
         trades=trades,
         nav_equity=equity,
-        held_weights=weights,
+        held_weights=held_weights,
     )

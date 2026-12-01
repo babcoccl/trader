@@ -533,6 +533,7 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
         "kind": "intraday",
         "requires": ["intraday", "external_factors"],
         "default_fee_tier": "adv2_fut",
+        "default_execution_mode": "taker",
         "defaults": {
             "mode": "premium_cond",
             "z_threshold": 0.5,

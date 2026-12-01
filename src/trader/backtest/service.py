@@ -481,15 +481,21 @@ def _execute_candidate(
     weights_cache: _WeightsCache | None = None,
 ) -> BacktestResult:
     """Run one of the four contained candidate presets."""
-    from trader.backtest.costs import tier_cost_model
+    from trader.backtest.costs import ExecutionMode, tier_cost_model
 
     sleeve = params.strategy_sleeve
     preset = CANDIDATE_PRESETS[sleeve]
     p = {**preset["defaults"], **params.extra_params, **params.params}
-    # Echo the effective params in the compact summary.
-    params = params.model_copy(update={"extra_params": p})
+    exec_mode = cast(
+        ExecutionMode,
+        params.execution_mode
+        if "execution_mode" in params.model_fields_set
+        else preset.get("default_execution_mode", params.execution_mode),
+    )
+    # Echo the effective params and execution mode in the compact summary.
+    params = params.model_copy(update={"extra_params": p, "execution_mode": exec_mode})
     tier = params.fee_tier or preset.get("default_fee_tier", "adv2_spot")
-    cost = tier_cost_model(tier, params.execution_mode)
+    cost = tier_cost_model(tier, exec_mode)
 
     needs = preset["requires"]
     # regime_composite only needs factors_daily.csv in premium mixed mode;
@@ -797,6 +803,7 @@ def _execute_candidate(
         tier=tier,
         data_status="ok",
         weights_cache=weights_cache,
+        intraday_bars=bars if sleeve == "intraday_session_flow" else None,
     )
 
 
@@ -970,6 +977,7 @@ def _compact(
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
+    intraday_bars: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     equity = result.equity
     splits = {
@@ -1110,6 +1118,24 @@ def _compact(
         oos_w = held.reindex(oos_idx)
         placebo_p = placebo_pvalue(oos_rets, oos_w)
         gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+    elif intraday_bars is not None and opens is None and not held.empty:
+        # Session-flow: permute bar-level active weights (including 1-bar
+        # sessions) against exact 1h open->close bar returns, isolating
+        # returns inside the session window rather than full-day moves.
+        oos_bar_idx = held.index[held.index >= pd.Timestamp("2022-01-01")]
+        shared = [c for c in held.columns if c in intraday_bars]
+        if len(oos_bar_idx) > 30 and shared:
+            oos_bar_rets = pd.DataFrame(
+                {
+                    s: (intraday_bars[s]["close"] / intraday_bars[s]["open"] - 1.0)
+                    for s in shared
+                }
+            ).reindex(oos_bar_idx)
+            oos_bar_w = held[shared].reindex(oos_bar_idx).fillna(0.0)
+            placebo_p = placebo_pvalue(oos_bar_rets, oos_bar_w)
+            gates["G6_PLACEBO"] = "PASS" if placebo_p <= 0.05 else "FAIL"
+        else:
+            gates["G6_PLACEBO"] = "INFO"
     elif closes is not None and opens is None and not result.weights.empty:
         # Intraday: no opens, so daily-mean held weights are permuted
         # against close-to-close daily returns on the OOS window.
@@ -1392,9 +1418,18 @@ def _wrap_result(
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
+    intraday_bars: dict[str, pd.DataFrame] | None = None,
 ) -> BacktestResult:
     compact = _compact(
-        params, result, opens, closes, combined, tier, data_status, weights_cache
+        params,
+        result,
+        opens,
+        closes,
+        combined,
+        tier,
+        data_status,
+        weights_cache,
+        intraday_bars,
     )
     dd = 1 - equity / equity.cummax()
     capital = float(params.starting_capital)

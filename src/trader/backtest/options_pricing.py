@@ -27,7 +27,8 @@ class SkewSurface:
 
 def norm_cdf(x: float) -> float:
     """Standard normal CDF via ``math.erf``."""
-    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+    # erfc avoids catastrophic cancellation in the far negative tail
+    return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
 def _d1(spot: float, strike: float, t_years: float, iv: float, r: float) -> float:
@@ -54,8 +55,14 @@ def bs_price(
     d1 = _d1(spot, strike, t_years, iv, r)
     d2 = d1 - iv * math.sqrt(t_years)
     if side == "call":
-        return spot * norm_cdf(d1) - strike * math.exp(-r * t_years) * norm_cdf(d2)
-    return strike * math.exp(-r * t_years) * norm_cdf(-d2) - spot * norm_cdf(-d1)
+        return max(
+            spot * norm_cdf(d1) - strike * math.exp(-r * t_years) * norm_cdf(d2),
+            0.0,
+        )
+    return max(
+        strike * math.exp(-r * t_years) * norm_cdf(-d2) - spot * norm_cdf(-d1),
+        0.0,
+    )
 
 
 def bs_delta(
@@ -133,7 +140,7 @@ def strike_for_delta(
     """Strike whose |delta| matches ``target_abs_delta``, by bisection.
 
     Monotonic in ``K``: call delta decreases in ``K``; ``abs(put_delta)``
-    increases in ``K``. 60 bisection steps on ``[spot*0.10, spot*5.0]``.
+    increases in ``K``. 70 bisection steps on ``[spot*0.01, spot*20.0]``.
     """
     if not 0.01 < target_abs_delta < 0.99:
         raise ValueError(
@@ -150,11 +157,11 @@ def strike_for_delta(
         iv = strike_iv(dvol, spot, strike, t_years * 365.0, surface)
         return abs(bs_delta(spot, strike, t_years, iv, side, r)) - target_abs_delta
 
-    lo = spot * 0.10
-    hi = spot * 5.0
+    lo = spot * 0.01
+    hi = spot * 20.0
     # residual is monotonic: negative-to-positive for puts, positive-to-
     # negative for calls. Bisection converges to the zero crossing either way.
-    for _ in range(60):
+    for _ in range(70):
         mid = 0.5 * (lo + hi)
         f_mid = residual(mid)
         if side == "put":
@@ -170,7 +177,7 @@ def strike_for_delta(
     strike = 0.5 * (lo + hi)
     if abs(residual(strike)) > 1e-4:
         raise ValueError(
-            f"no strike in [{spot * 0.10}, {spot * 5.0}] reaches "
+            f"no strike in [{spot * 0.01}, {spot * 20.0}] reaches "
             f"|delta| = {target_abs_delta} for {side}"
         )
     return strike

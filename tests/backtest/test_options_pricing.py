@@ -159,3 +159,24 @@ def test_options_cost_model_spread_multiplier() -> None:
     assert stressed.leg_cost(mid, spot) - base.leg_cost(mid, spot) == pytest.approx(
         spread_part
     )
+
+
+def test_bs_price_nonnegative_in_far_tail() -> None:
+    # far OTM, tiny expiry: erf-based norm_cdf could round the price negative
+    assert bs_price(100.0, 109.0, 1.0 / 365.0, 0.20, "call") >= 0.0
+    assert bs_price(100.0, 91.0, 1.0 / 365.0, 0.20, "put") >= 0.0
+
+
+def test_strike_for_delta_high_vol_converges() -> None:
+    # 300% dvol, 30d: needs the widened [0.01, 20.0] x spot bracket
+    k = strike_for_delta(100.0, 30.0 / 365.0, 3.00, 0.05, "call")
+    iv = strike_iv(3.00, 100.0, k, 30.0)
+    assert abs(bs_delta(100.0, k, 30.0 / 365.0, iv, "call")) == pytest.approx(
+        0.05, abs=1e-4
+    )
+
+
+def test_strike_for_delta_unreachable_raises() -> None:
+    # 5y expiry at 300% dvol: even K = 20x spot keeps call delta far above 0.02
+    with pytest.raises(ValueError):
+        strike_for_delta(100.0, 5.0, 3.00, 0.02, "call")

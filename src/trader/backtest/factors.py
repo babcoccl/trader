@@ -13,7 +13,7 @@ whose source is absent or too short emit all-NaN rows with
 
 import json
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -25,6 +25,9 @@ from trader.strategy.sleeves import rules_on
 HORIZONS: tuple[int, ...] = (1, 3, 5, 10)
 IS_START = "2018-04-01"  # in-sample lower bound (Studies 1-4 convention)
 IS_END = "2022-01-01"  # in-sample: < 2022, out-of-sample: >= 2022
+VOL_IS_START = "2021-04-01"  # Vol-Lab in-sample lower bound (DVOL coverage)
+VOL_IS_END = "2024-01-01"  # Vol-Lab split: IS < 2024, OOS >= 2024
+VRP_HORIZONS: tuple[int, ...] = (7, 14)
 MIN_OBS = 30
 FactorFn = Callable[..., pd.Series]
 
@@ -112,6 +115,16 @@ def _etf_flow_streak(ext: pd.Series, window: int = 5, lookback: int = 30) -> pd.
         flow.rolling(window, min_periods=1).sum()
         / flow.rolling(lookback, min_periods=window).std()
     )
+
+
+def _dvol_level(dvol: pd.Series) -> pd.Series:
+    return dvol.astype(float)
+
+
+def _dvol_rv_spread(
+    dvol: pd.Series, close: pd.Series, rv_window: int = 14
+) -> pd.Series:
+    return dvol - _vol(close, rv_window)
 
 
 def _dow_return_bias(close: pd.Series, weeks: int = 26) -> pd.Series:
@@ -213,6 +226,21 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
         "bounds": {"weeks": [8, 52]},
         "fn": _dow_return_bias,
     },
+    "dvol_level": {
+        "category": "vol_index",
+        "vol_col": "{A}-USD_dvol_close",
+        "params": {},
+        "bounds": {},
+        "fn": _dvol_level,
+    },
+    "dvol_rv_spread": {
+        "category": "vol_index",
+        "vol_col": "{A}-USD_dvol_close",
+        "needs_close": True,
+        "params": {"rv_window": 14},
+        "bounds": {"rv_window": [7, 60]},
+        "fn": _dvol_rv_spread,
+    },
 }
 
 
@@ -258,6 +286,7 @@ def compute_asset_factors(
     asset: str,
     param_overrides: dict[str, dict[str, Any]] | None = None,
     external: pd.DataFrame | None = None,
+    vol_index: pd.DataFrame | None = None,
 ) -> dict[str, pd.Series]:
     """Factors for one asset: single-asset factors use that asset's close."""
     overrides = param_overrides or {}
@@ -266,7 +295,21 @@ def compute_asset_factors(
     for name, spec in FACTOR_SPECS.items():
         params = {**spec["params"], **overrides.get(name, {})}
         cat = spec["category"]
-        if cat == "positioning":
+        if cat == "vol_index":
+            vol_col = spec["vol_col"].format(A=asset)
+            if (
+                vol_index is None
+                or vol_col not in vol_index.columns
+                or col not in closes.columns
+            ):
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            dvol = vol_index[vol_col].astype(float).reindex(closes.index)
+            if spec.get("needs_close"):
+                raw = spec["fn"](dvol, closes[col], **params)
+            else:
+                raw = spec["fn"](dvol, **params)
+        elif cat == "positioning":
             if funding is None or col not in funding.columns:
                 continue
             raw = spec["fn"](funding[col].astype(float), **params)
@@ -303,6 +346,20 @@ def forward_returns(
     return base.shift(-horizon) / base - 1.0
 
 
+def forward_vrp(dvol_close: pd.Series, close: pd.Series, horizon: int) -> pd.Series:
+    """Forward variance risk premium: entry IV minus forward realized vol.
+
+    ``rv_fwd[D]`` is the annualized sample std of log returns over
+    ``D+1 .. D+horizon``; entry IV is causally ``dvol_close.shift(1)``.
+    Positive means IV overpriced realized vol (short-vol win).
+    """
+    lr = cast(pd.Series, np.log(close / close.shift(1)))
+    rv_fwd = lr.rolling(horizon, min_periods=horizon).std().shift(-horizon) * float(
+        np.sqrt(365.0)
+    )
+    return dvol_close.shift(1) - rv_fwd
+
+
 def _spearman(f: pd.Series, r: pd.Series) -> tuple[float, int]:
     pair = pd.concat([f, r], axis=1).dropna()
     n = len(pair)
@@ -319,12 +376,19 @@ def _clean(v: float | int | str | None) -> float | int | str | None:
     return v
 
 
-def _verdict(is_ic: float, oos_ic: float, oos_t_eff: float, oos_spread: float) -> str:
+def _verdict(
+    is_ic: float,
+    oos_ic: float,
+    oos_t_eff: float,
+    oos_spread: float,
+    *,
+    spread_min: float = 30.0,
+) -> str:
     if not (np.isfinite(is_ic) and np.isfinite(oos_ic) and np.isfinite(oos_t_eff)):
         return "insufficient"
     if np.sign(is_ic) != np.sign(oos_ic):
         return "FAIL"
-    if abs(oos_t_eff) >= 2.0 and abs(oos_spread) >= 30.0:
+    if abs(oos_t_eff) >= 2.0 and abs(oos_spread) >= spread_min:
         return "PASS"
     if abs(oos_t_eff) >= 1.5:
         return "WATCH"
@@ -383,12 +447,15 @@ def run_board(
     param_overrides: dict[str, dict[str, Any]] | None = None,
     start: str | None = None,
     end: str | None = None,
+    target: Literal["return", "vrp"] = "return",
 ) -> list[dict[str, Any]]:
     """Score every (factor, asset, horizon) across IS/OOS/full splits.
 
     ``start`` bounds only scored entries (default ``IS_START``): factors
     still warm up on the full bundled history so early scores use real
-    history, not NaN.
+    history, not NaN. With ``target="vrp"`` the forward target is the
+    variance risk premium and the splits use the Vol-Lab boundaries
+    ``VOL_IS_START`` / ``VOL_IS_END``.
     """
     validate_param_overrides(param_overrides)
     opens, closes = load_prices()
@@ -396,17 +463,27 @@ def run_board(
     # paths at definition time, so CSV overrides need this.
     funding = service.load_funding(service.FUNDING_CSV)
     external = service.load_factors(service.FACTORS_CSV)
+    vol_index = service.load_vol_index(service.VOL_INDEX_CSV)
     rmask = regime_mask(closes, regime_filter)
-    period = closes.index >= (start or IS_START)
+    is_start = VOL_IS_START if target == "vrp" else IS_START
+    is_end = VOL_IS_END if target == "vrp" else IS_END
+    spread_min = 2.0 if target == "vrp" else 30.0
+    period = closes.index >= (start or is_start)
     rows: list[dict[str, Any]] = []
     for asset in assets:
         col = f"{asset}-USD"
         if col not in closes.columns:
             continue
         factors = compute_asset_factors(
-            closes, funding, asset, param_overrides, external
+            closes, funding, asset, param_overrides, external, vol_index
         )
         open_col = opens[col] if col in opens.columns else None
+        dvol_col = f"{asset}-USD_dvol_close"
+        dvol = (
+            vol_index[dvol_col].astype(float).reindex(closes.index)
+            if vol_index is not None and dvol_col in vol_index.columns
+            else pd.Series(np.nan, index=closes.index, dtype=float)
+        )
         for fname, fvals in factors.items():
             spec = FACTOR_SPECS[fname]
             cat = spec["category"]
@@ -415,6 +492,9 @@ def run_board(
                 key = spec["ext_col"].format(a=asset.lower())
             elif cat == "positioning":
                 src, key = funding, col
+            elif cat == "vol_index":
+                src = vol_index
+                key = spec["vol_col"].format(A=asset)
             else:
                 src, key = closes, col
             if src is None or key not in src.columns:
@@ -425,7 +505,7 @@ def run_board(
             elif (
                 int(
                     fvals.loc[
-                        (fvals.index >= pd.Timestamp(start or IS_START))
+                        (fvals.index >= pd.Timestamp(start or is_start))
                         & (
                             fvals.index <= pd.Timestamp(end)
                             if end is not None
@@ -441,7 +521,10 @@ def run_board(
             else:
                 status = "ok"
             for h in horizons:
-                fwd = forward_returns(open_col, closes[col], h)
+                if target == "vrp":
+                    fwd = forward_vrp(dvol, closes[col], h)
+                else:
+                    fwd = forward_returns(open_col, closes[col], h)
                 # Entries stop h days before each boundary so a scored
                 # forward return never exits past the holdout start or
                 # the requested end date.
@@ -449,27 +532,34 @@ def run_board(
                 if end is not None:
                     end_ok = closes.index <= pd.Timestamp(end) - pd.Timedelta(days=h)
                 masks = {
-                    "is_2018_2021": (
-                        (closes.index >= IS_START)
-                        & (closes.index < pd.Timestamp(IS_END) - pd.Timedelta(days=h))
+                    "is": (
+                        (closes.index >= is_start)
+                        & (closes.index < pd.Timestamp(is_end) - pd.Timedelta(days=h))
                     )
                     & end_ok
                     & period,
-                    "oos_2022_plus": (closes.index >= IS_END) & end_ok & period,
+                    "oos": (closes.index >= is_end) & end_ok & period,
                     "full": end_ok & period,
                 }
                 stats = {
                     split: _score_row(fvals, fwd, rmask & m, h)
                     for split, m in masks.items()
                 }
-                is_s, oos_s = stats["is_2018_2021"], stats["oos_2022_plus"]
+                is_s, oos_s = stats["is"], stats["oos"]
+                scale = 100.0 if target == "vrp" else 1.0
+
+                def _spread(s: dict[str, float | int], scale: float = scale) -> float:
+                    v = float(s["q5_q1_bps"])
+                    return v / scale
+
                 if spec.get("oos_only"):
                     # IS has no data by design: score OOS against itself.
                     verdict = _verdict(
                         float(oos_s["ic"]),
                         float(oos_s["ic"]),
                         float(oos_s["t_eff"]),
-                        float(oos_s["q5_q1_bps"]),
+                        _spread(oos_s),
+                        spread_min=spread_min,
                     )
                     is_ic: float | str | None = "n/a"
                     is_t_eff: float | str | None = "n/a"
@@ -478,7 +568,8 @@ def run_board(
                         float(is_s["ic"]),
                         float(oos_s["ic"]),
                         float(oos_s["t_eff"]),
-                        float(oos_s["q5_q1_bps"]),
+                        _spread(oos_s),
+                        spread_min=spread_min,
                     )
                     is_ic = is_s["ic"]
                     is_t_eff = is_s["t_eff"]
@@ -493,11 +584,70 @@ def run_board(
                         "oos_ic": _clean(oos_s["ic"]),
                         "oos_t_eff": _clean(oos_s["t_eff"]),
                         "oos_n": oos_s["n_obs"],
-                        "oos_q5_q1_bps": _clean(oos_s["q5_q1_bps"]),
+                        "oos_q5_q1_bps": _clean(_spread(oos_s)),
                         "full_ic": _clean(stats["full"]["ic"]),
                         "verdict": verdict,
                     }
                 )
+    return rows
+
+
+def vrp_regime_summary(
+    assets: tuple[str, ...] = ("BTC", "ETH"),
+    horizons: tuple[int, ...] = VRP_HORIZONS,
+    start: str | None = None,
+    end: str | None = None,
+) -> list[dict[str, Any]]:
+    """Unconditional forward-VRP stats by (asset, horizon, split, regime).
+
+    Regimes come from the BTC-anchored trend rules, aligned to the signal
+    day. Means and medians are annualized vol percentage points.
+    """
+    rows: list[dict[str, Any]] = []
+    _, closes = load_prices()
+    vol_index = service.load_vol_index(service.VOL_INDEX_CSV)
+    if vol_index is None:
+        return rows
+    on = rules_on(closes["BTC-USD"]).shift(1)
+    labels = on.map(lambda v: regime.trend(int(v)) if np.isfinite(v) else "")
+    for asset in assets:
+        col = f"{asset}-USD"
+        dvol_col = f"{asset}-USD_dvol_close"
+        if col not in closes.columns or dvol_col not in vol_index.columns:
+            continue
+        dvol = vol_index[dvol_col].astype(float).reindex(closes.index)
+        for h in horizons:
+            vrp = forward_vrp(dvol, closes[col], h)
+            end_ok = np.ones(len(closes.index), dtype=bool)
+            if end is not None:
+                end_ok = closes.index <= pd.Timestamp(end) - pd.Timedelta(days=h)
+            if start is not None:
+                end_ok = end_ok & (closes.index >= pd.Timestamp(start))
+            splits = {
+                "is_2021_2023": (
+                    (closes.index >= pd.Timestamp(VOL_IS_START))
+                    & (closes.index < pd.Timestamp(VOL_IS_END) - pd.Timedelta(days=h))
+                )
+                & end_ok,
+                "oos_2024_plus": (closes.index >= pd.Timestamp(VOL_IS_END)) & end_ok,
+            }
+            for split, smask in splits.items():
+                for reg in ("uptrend", "mixed", "downtrend"):
+                    sm = pd.Series(smask, index=closes.index) & (labels == reg)
+                    sel = vrp.where(sm).dropna()
+                    n = int(len(sel))
+                    rows.append(
+                        {
+                            "asset": asset,
+                            "h": h,
+                            "split": split,
+                            "regime": reg,
+                            "n_obs": n,
+                            "mean_vol_pts": _clean(float(sel.mean() * 100.0)),
+                            "median_vol_pts": _clean(float(sel.median() * 100.0)),
+                            "pos_rate": _clean(float((sel > 0).mean())),
+                        }
+                    )
     return rows
 
 
@@ -513,7 +663,12 @@ def _fmt(v: Any, digits: int = 3) -> str:
 
 
 def render_compact(
-    rows: list[dict[str, Any]], regime_filter: str, top: int = 40
+    rows: list[dict[str, Any]],
+    regime_filter: str,
+    top: int = 40,
+    *,
+    target: Literal["return", "vrp"] = "return",
+    vrp_summary: list[dict[str, Any]] | None = None,
 ) -> str:
     """Ranked Markdown table plus a one-line ``compact_json`` block."""
     ranked = sorted(
@@ -523,8 +678,9 @@ def render_compact(
             -abs(r["oos_t_eff"]) if isinstance(r["oos_t_eff"], float) else 0.0,
         ),
     )
+    spread_label = "oos_q5-q1(vol_pts)" if target == "vrp" else "oos_q5-q1(bps)"
     lines = [
-        "factor | asset | h | is_ic | oos_ic | oos_t_eff | oos_q5-q1(bps) | verdict",
+        f"factor | asset | h | is_ic | oos_ic | oos_t_eff | {spread_label} | verdict",
         "---|---|---|---|---|---|---|---",
     ]
     for r in ranked[:top]:
@@ -549,5 +705,19 @@ def render_compact(
             for r in ranked[:top]
         ],
     }
+    if target == "vrp" and vrp_summary is not None:
+        lines.append("")
+        lines.append(
+            "vrp_regime: asset | h | split | regime | n | mean(vol_pts) "
+            "| median(vol_pts) | pos_rate"
+        )
+        lines.append("---|---|---|---|---|---|---|---")
+        for s in vrp_summary:
+            lines.append(
+                f"{s['asset']} | {s['h']} | {s['split']} | {s['regime']} | "
+                f"{s['n_obs']} | {_fmt(s['mean_vol_pts'], 2)} | "
+                f"{_fmt(s['median_vol_pts'], 2)} | {_fmt(s['pos_rate'], 2)}"
+            )
+        lines.append("")
     lines.append("compact_json: " + json.dumps(compact, default=str, allow_nan=False))
     return "\n".join(lines)

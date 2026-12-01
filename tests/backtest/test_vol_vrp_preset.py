@@ -1,6 +1,7 @@
 """Hypothesis V1 vol-VRP condor preset and options gates."""
 
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -237,3 +238,116 @@ def test_options_sweep_defaults_to_single_tier(monkeypatch: pytest.MonkeyPatch) 
     )
     assert len(result.rows) == 1
     assert calls == ["adv2_spot"]
+
+
+def test_vol_vrp_asset_contrib_uses_option_pnl(vol_vrp_result: SimpleNamespace) -> None:
+    compact = vol_vrp_result.compact_summary
+    assert compact is not None
+    # Single-asset BTC options run attributes 100% of trading P&L to BTC.
+    assert compact["asset_contrib"]["BTC"] == pytest.approx(1.0, abs=1e-4)
+
+
+def test_options_sortino_handles_equal_sized_losses() -> None:
+    idx = pd.bdate_range("2024-01-01", periods=10)
+    rets = [0.0, 0.04, -0.02, 0.04, -0.02, 0.04, -0.02, 0.04, -0.02, 0.04]
+    nav = pd.Series(np.cumprod([1.0 + r for r in rets]), index=idx)
+    metrics = service._options_tail_metrics(nav)
+    assert metrics["sortino"] > 0.0
+    assert np.isfinite(metrics["sortino"])
+
+
+def test_single_cycle_table_bounds_replay_horizon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idx = pd.bdate_range("2024-01-02", periods=40)
+    spot = pd.Series(100.0, index=idx)
+    dvol = pd.Series(0.60, index=pd.date_range("2024-01-01", "2024-03-01", freq="D"))
+    seen_ends: list[tuple[pd.Timestamp, str]] = []
+    real_run = service._run_options_meta
+
+    def spy_run(
+        spot_us: pd.Series,
+        dvol_s: pd.Series,
+        sig: pd.Series,
+        p: dict[str, Any],
+        *,
+        start: str,
+        end: str,
+        symbol: str,
+        spread_multiplier: float = 1.0,
+        collateral_apy: float | None = None,
+    ):
+        seen_ends.append((pd.Timestamp(start), end))
+        return real_run(
+            spot_us,
+            dvol_s,
+            sig,
+            p,
+            start=start,
+            end=end,
+            symbol=symbol,
+            spread_multiplier=spread_multiplier,
+            collateral_apy=collateral_apy,
+        )
+
+    monkeypatch.setattr(service, "_run_options_meta", spy_run)
+    p = {
+        "structure": "iron_condor",
+        "dte_days": 7,
+        "short_delta": 0.20,
+        "wing_delta": 0.10,
+        "max_loss_pct": 0.02,
+        "take_profit_pct": 0.50,
+        "spread_pct": 0.06,
+        "collateral_apy": 0.0,
+    }
+    table = service._single_cycle_table(
+        spot, dvol, p, end="2024-02-26", symbol="BTC-USD"
+    )
+    assert len(table) == len(idx)
+    assert seen_ends
+    # Every early cycle replay stops well before the full backtest end date.
+    assert (pd.Timestamp(seen_ends[0][1]) - seen_ends[0][0]).days <= 15
+
+
+def test_options_benchmark_starts_equal_weight_at_window_start() -> None:
+    res = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="vol_vrp_condor",
+            asset_universe=["BTC-USD", "ETH-USD"],
+            start_date="2024-01-01",
+            end_date="2024-02-15",
+            starting_capital=10_000,
+            params={},
+            include_series=True,
+        )
+    )
+    assert res.timeseries_data
+    _, closes = engine.load_fixture(str(service.FIXTURE))
+    window = closes[["BTC-USD", "ETH-USD"]].loc["2024-01-01":"2024-02-15"]
+    expected_last = float((window.iloc[-1] / window.iloc[0]).mean() * 10_000)
+    last_ts = pd.Timestamp(res.timeseries_data[-1].timestamp)
+    expected_at_last = float((window.loc[last_ts] / window.iloc[0]).mean() * 10_000)
+    assert float(res.timeseries_data[-1].benchmark_equity) == pytest.approx(
+        expected_at_last, rel=1e-4
+    )
+    assert expected_last > 0.0
+
+
+def test_options_combine_trend_populates_combined() -> None:
+    res = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="vol_vrp_condor",
+            start_date="2024-01-01",
+            end_date="2024-06-30",
+            params={},
+            combine_trend=True,
+            include_series=False,
+        )
+    )
+    assert res.compact_summary is not None
+    comb = res.compact_summary.get("combined")
+    assert comb is not None
+    assert np.isfinite(comb["cagr"])
+    assert np.isfinite(comb["max_dd"])
+    assert np.isfinite(comb["calmar"])

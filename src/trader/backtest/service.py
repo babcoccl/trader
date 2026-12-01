@@ -534,21 +534,23 @@ def _single_cycle_table(
     out = pd.Series(0.0, index=dates, dtype=float)
     if len(dates) == 0:
         return out
-    signal_idx = pd.date_range(
-        spot_us.index[0] - pd.Timedelta(days=1), spot_us.index[-1], freq="D"
-    )
+    dte_days = int(p["dte_days"])
+    end_ts = pd.Timestamp(end)
     for day in dates:
-        sig = pd.Series(False, index=signal_idx)
         decision_day = day - pd.Timedelta(days=1)
-        if decision_day in sig.index:
-            sig.loc[decision_day] = True
+        # Bound each single-cycle replay to its own settlement horizon plus
+        # weekend buffer instead of replaying idle sessions through ``end``.
+        cycle_end = min(end_ts, day + pd.Timedelta(days=dte_days + 7))
+        sig_idx = pd.date_range(decision_day, cycle_end, freq="D")
+        sig = pd.Series(False, index=sig_idx)
+        sig.iloc[0] = True
         meta = _run_options_meta(
             spot_us,
             dvol,
             sig,
             p,
             start=decision_day.date().isoformat(),
-            end=end,
+            end=cycle_end.date().isoformat(),
             symbol=symbol,
             collateral_apy=0.0,
         )
@@ -616,11 +618,14 @@ def _options_tail_metrics(nav: pd.Series) -> dict[str, float]:
         return {"sortino": 0.0, "skewness": 0.0, "cvar_99": 0.0}
     span = float((rets.index[-1] - rets.index[0]).total_seconds())
     ppy = len(rets) * engine.ANN * 86400.0 / span if span > 0 else float(engine.ANN)
-    downside = rets[rets < 0.0]
-    downside_std = float(downside.std()) if len(downside) > 1 else 0.0
+    # Standard Sortino downside deviation relative to MAR=0 across all periods:
+    # RMS of negative returns (handles equal-sized losses without a 0 denominator).
+    downside_dev = float(
+        np.sqrt(np.mean(np.minimum(rets.to_numpy(dtype=float), 0.0) ** 2))
+    )
     sortino = (
-        float(rets.mean() / downside_std * math.sqrt(ppy))
-        if downside_std > 0.0 and np.isfinite(downside_std)
+        float(rets.mean() / downside_dev * math.sqrt(ppy))
+        if downside_dev > 0.0 and np.isfinite(downside_dev)
         else 0.0
     )
     skewness = cast(float, rets.skew())
@@ -643,6 +648,7 @@ def _execute_options_candidate(
     vol_index: pd.DataFrame | None,
     available: list[str],
     tier: str,
+    cost: CostModel,
     weights_cache: _WeightsCache | None,
 ) -> BacktestResult:
     primary = available[0]
@@ -756,12 +762,45 @@ def _execute_options_candidate(
     result = meta.result
     capital = float(params.starting_capital)
     idx = result.equity.index
-    daily_bench = _benchmark(closes, closes.index).reindex(idx, method="ffill")
-    first_bench = (
-        float(daily_bench.dropna().iloc[0]) if daily_bench.notna().any() else 1.0
-    )
-    bench = (daily_bench.ffill().fillna(first_bench) / first_bench) * capital
+    # Initialize equal-weight buy-and-hold at the options window start rather
+    # than rescaling a basket that drifted from the fixture's 2017 start.
+    bench_window = closes.loc[idx[0] : idx[-1]].index
+    if len(bench_window) > 0:
+        daily_bench = _benchmark(closes, bench_window).reindex(idx, method="ffill")
+        bench = daily_bench.bfill().fillna(1.0) * capital
+    else:
+        bench = pd.Series(capital, index=idx, dtype=float)
     prices = spot_us.reindex(idx).ffill()
+
+    combined: tuple[pd.Series, engine.BacktestResult] | None = None
+    if params.combine_trend:
+        dopens, dcloses = engine.load_fixture(str(FIXTURE))
+        cols = available or list(dcloses.columns)
+        dopens, dcloses = dopens[cols], dcloses[cols]
+        t_start = max(
+            cast(pd.Timestamp, idx[0]).date(),
+            cast(pd.Timestamp, dcloses.index[0]).date(),
+        )
+        t_end = min(
+            cast(pd.Timestamp, idx[-1]).date(),
+            cast(pd.Timestamp, dcloses.index[-1]).date(),
+        )
+        if t_start <= t_end:
+            tw = engine._target_weights(dcloses, 0.40)
+            trend_res = engine.run_weights(
+                dopens,
+                dcloses,
+                tw,
+                cost,
+                start=t_start.isoformat(),
+                end=t_end.isoformat(),
+            )
+            te = trend_res.equity
+            cand = result.equity
+            if len(cand) and len(te):
+                combo = (cand + te.reindex(cand.index, method="ffill").bfill()) / 2
+                combined = (combo, trend_res)
+
     return _wrap_result(
         params,
         result,
@@ -771,7 +810,7 @@ def _execute_options_candidate(
         primary,
         opens=None,
         closes=closes,
-        combined=None,
+        combined=combined,
         tier=tier,
         data_status="ok",
         weights_cache=weights_cache,
@@ -895,6 +934,7 @@ def _execute_candidate(
                 vol_index,
                 available,
                 tier,
+                cost,
                 weights_cache,
             )
         band = float(p.get("rebalance_band", 0.20))
@@ -1266,7 +1306,33 @@ def _compact(
     asset_contrib: dict[str, float] = {}
     if len(equity) > 1:
         tot = float(equity.iloc[-1] / equity.iloc[0] - 1) or 1.0
-        if closes is not None and opens is not None:
+        if options_payload is not None:
+            # Options fills store underlying spot in ``price`` and net cycle
+            # PnL (already net of entry+exit fees) in closing SELL ``pnl``.
+            traded_syms = sorted({t["symbol"] for t in result.trades})
+            realized = {
+                s: sum(
+                    t["pnl"]
+                    for t in result.trades
+                    if t["symbol"] == s and t["side"] == "SELL"
+                )
+                for s in traded_syms
+            }
+            residual = (float(equity.iloc[-1]) - 1.0) - sum(realized.values())
+            if len(traded_syms) == 1:
+                realized[traded_syms[0]] += residual
+            elif traded_syms and residual != 0.0 and not result.weights.empty:
+                open_syms = [
+                    s
+                    for s in traded_syms
+                    if s in result.weights.columns
+                    and float(result.weights.iloc[-1][s]) != 0.0
+                ]
+                if len(open_syms) == 1:
+                    realized[open_syms[0]] += residual
+            for s in traded_syms:
+                asset_contrib[s.split("-")[0]] = round(realized[s] / tot, 6)
+        elif closes is not None and opens is not None:
             tgt = result.weights.shift(1).fillna(0.0)
             for s in closes.columns:
                 if s not in tgt.columns:

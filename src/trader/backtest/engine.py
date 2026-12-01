@@ -534,6 +534,7 @@ def run_intraday_flush_perp(
     weights_rows: dict[pd.Timestamp, dict[str, float]] = {}
     for i, ts in enumerate(idx):
         # Exits for positions entered on earlier bars: stop, TP, timeout.
+        exited_symbols: set[str] = set()
         for s, pos in list(positions.items()):
             bar = bars[s].loc[ts]
             held = i - int(pos["i"])
@@ -553,10 +554,20 @@ def run_intraday_flush_perp(
                 continue
             cash += delta
             turnover[ts] += exited
+            exited_symbols.add(s)
 
+        # Size every entry on the same pre-fill snapshot: positions that
+        # fill this bar must not inflate later entries' equity marks, and
+        # a symbol that just exited does not re-enter the same bar (the
+        # resting order could not have existed before the close).
+        e_prev = cash + sum(
+            p["units"] * p["side"] * float(prev[s2]["close"])
+            for s2, p in positions.items()
+            if s2 in prev
+        )
         # Entries: resting limits priced off bar T-1 data only.
         for s, frame in bars.items():
-            if s in positions or s not in prev:
+            if s in positions or s in exited_symbols or s not in prev:
                 continue
             atr_prev = atr[s].iloc[i - 1]
             if pd.isna(atr_prev) or i <= lookback or not _gated(ts):
@@ -577,13 +588,7 @@ def run_intraday_flush_perp(
                 continue
             side = 1.0 if long_touched else -1.0
             limit = long_limit if long_touched else short_limit
-            # Size against equity marked at the previous bar's close: this
-            # bar's close is not knowable while the limit rests. Longs
-            # also stay inside the unlevered cash balance.
-            e_prev = cash + sum(
-                p["units"] * p["side"] * float(prev[s2]["close"])
-                for s2, p in positions.items()
-            )
+            # Longs also stay inside the unlevered cash balance.
             notional = max_weight * e_prev
             if side > 0:
                 notional = min(notional, cash)

@@ -365,3 +365,17 @@ class Digest(Base):
     stats: Mapped[dict[str, Any]] = mapped_column(
         _jsonb(), server_default=text("'{}'::jsonb")
     )
+
+
+class VolIndex(Base):
+    __tablename__ = "vol_index"
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    time: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    open: Mapped[Decimal] = mapped_column(Money)
+    high: Mapped[Decimal] = mapped_column(Money)
+    low: Mapped[Decimal] = mapped_column(Money)
+    close: Mapped[Decimal] = mapped_column(Money)
+    source: Mapped[str] = mapped_column(
+        String(32), default="deribit", server_default=text("'deribit'")
+    )

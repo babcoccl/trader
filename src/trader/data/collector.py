@@ -36,6 +36,7 @@ from trader.data.sources.base import (
 from trader.data.sources.bitstamp import BitstampSource
 from trader.data.sources.coinbase import CoinbaseSource
 from trader.data.sources.coinbase_funding import PRODUCTS, CoinbaseFundingSource
+from trader.data.sources.deribit_dvol import collect_dvol
 from trader.ledger.models import Event, FundingRate, Order, Plan
 from trader.ops.heartbeat import beat
 
@@ -43,6 +44,7 @@ log = logging.getLogger(__name__)
 
 FIVEM_BACKFILL_DAYS = 30
 FUNDING_FETCH_EVERY = timedelta(minutes=10)
+DVOL_FETCH_EVERY = timedelta(hours=1)
 
 _OPEN_ORDER_STATUSES = ("new", "open", "partially_filled")
 
@@ -70,6 +72,7 @@ class Collector:
         self._funding = funding_source or CoinbaseFundingSource()
         self._funding_tried_at: datetime | None = None
         self._funding_failing = False
+        self._dvol_tried_at: datetime | None = None
 
     def _event(self, session: Session, severity: str, message: str) -> None:
         session.add(
@@ -198,6 +201,19 @@ class Collector:
                 "funding source recovered",
             )
 
+    def _collect_dvol(self, session: Session, now: datetime) -> None:
+        """Fetch closed daily Deribit DVOL bars at most once per hour."""
+        if (
+            self._dvol_tried_at is not None
+            and now - self._dvol_tried_at < DVOL_FETCH_EVERY
+        ):
+            return
+        self._dvol_tried_at = now
+        try:
+            collect_dvol(session, self._clock)
+        except Exception as exc:
+            log.warning("dvol fetch failed: %s", exc)
+
     def _heartbeat(self, session: Session, status: str, detail: str) -> None:
         beat(session, "collector", status, detail, clock=self._clock)
 
@@ -244,6 +260,7 @@ class Collector:
                     session, symbol, "1d", today - timedelta(days=1), today
                 )
         self._collect_funding(session, now)
+        self._collect_dvol(session, now)
         status = "error" if self._outage else "ok"
         detail = f"stored {written} candles"
         if self._outage:

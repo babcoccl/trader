@@ -71,22 +71,24 @@ def test_trailing_stop_captures_rally_past_fixed_tp_and_exits_on_reversal() -> N
     assert trail_exit["date"] == df.index[24]
     assert trail_exit["price"] > fixed_exit["price"]
     assert trail_exit["pnl"] > fixed_exit["pnl"]
-    # Exact trailed stop: bar 23 high (112.0) - 1.5 * atr_23.
+    # Exact close-trailed stop: bar 23 close (111.5) - 1.5 * atr_23.
     atr_23 = float(engine._atr(df, 14).iloc[23])
-    expected_stop = 112.0 - 1.5 * atr_23
+    expected_stop = 111.5 - 1.5 * atr_23
     assert trail_exit["price"] == pytest.approx(expected_stop)
 
 
 def test_trailing_stop_never_ratchets_backward_or_self_stops_on_high_bar() -> None:
-    """Stop never moves down on a lower high and never self-stops on bar i."""
+    """Stop never moves down on a lower close and never self-stops on bar i."""
     df = _flat_4h(35, price=100.0, half_range=0.5)
-    # Bar 20: close_confirm entry at 103.0, high 106.0 -> ratchet raises stop.
-    # Bar 20's own low (100.0) must NOT be stopped out by bar 20's high (106.0).
-    df.iloc[20] = [100.0, 106.0, 100.0, 103.0]
-    # Bar 21: lower high (104.0) with low staying above bar-20 trailed stop (~103.9).
-    df.iloc[21] = [103.0, 104.0, 103.95, 104.0]
-    # Bar 22: drops to 103.5 -> exits at bar-20 stop (not a lowered bar-21 stop).
-    df.iloc[22] = [104.0, 104.1, 103.5, 103.6]
+    # Bar 20: close_confirm entry at 103.0 -> initial stop = 102.0.
+    df.iloc[20] = [100.0, 103.5, 100.0, 103.0]
+    # Bar 21: rallies to close 106.0 (low 102.5 > 102.0); end-of-bar ratchet raises
+    # stop without retroactively stopping out bar 21's own low.
+    df.iloc[21] = [103.0, 106.5, 102.5, 106.0]
+    # Bar 22: lower close (104.5) with low staying above bar-21 trailed stop (~104.0).
+    df.iloc[22] = [106.0, 106.1, 104.4, 104.5]
+    # Bar 23: drops to 103.5 -> exits at bar-21 stop (not a lowered bar-22 stop).
+    df.iloc[23] = [104.5, 104.6, 103.5, 103.6]
 
     res = engine.run_intraday_vol_breakout_perp(
         {"ETH-USD": df},
@@ -99,13 +101,80 @@ def test_trailing_stop_never_ratchets_backward_or_self_stops_on_high_bar() -> No
         max_hold_bars=12,
         entry_slippage_bps=0.0,
     )
-    atr_20 = float(engine._atr(df, 14).iloc[20])
-    stop_after_20 = 106.0 - 1.5 * atr_20
+    atr_21 = float(engine._atr(df, 14).iloc[21])
+    stop_after_21 = 106.0 - 1.5 * atr_21
 
     exits = [t for t in res.trades if t["closing"]]
     assert len(exits) >= 1
-    assert exits[0]["date"] == df.index[22]
-    assert exits[0]["price"] == pytest.approx(stop_after_20)
+    assert exits[0]["date"] == df.index[23]
+    assert exits[0]["price"] == pytest.approx(stop_after_21)
+
+
+def test_stop_fill_never_beats_bar_open_on_gap_through() -> None:
+    """Gap-through stop fills execute at bar['open'], never better."""
+    # Long case: gap down below trailed stop.
+    df_long = _flat_4h(35, price=100.0, half_range=0.5)
+    df_long.iloc[20] = [100.0, 103.5, 100.0, 103.0]
+    df_long.iloc[21] = [103.0, 108.5, 102.8, 108.0]  # ratchets stop to ~105.9
+    df_long.iloc[22] = [100.0, 100.5, 99.0, 99.5]  # gaps down to open=100.0
+    res_long = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df_long},
+        COST,
+        entry_mode="close_confirm",
+        exit_mode="trailing_stop",
+        allow_short=False,
+        stop_atr_mult=1.0,
+        trail_atr_mult=1.5,
+        max_hold_bars=12,
+        entry_slippage_bps=0.0,
+    )
+    long_exit = next(t for t in res_long.trades if t["closing"])
+    assert long_exit["date"] == df_long.index[22]
+    assert long_exit["price"] == pytest.approx(100.0)
+
+    # Short case: gap up above trailed stop.
+    df_short = _flat_4h(35, price=100.0, half_range=0.5)
+    df_short.iloc[20] = [100.0, 100.0, 96.5, 97.0]
+    df_short.iloc[21] = [97.0, 97.2, 91.5, 92.0]  # ratchets stop to ~94.1
+    df_short.iloc[22] = [100.0, 101.0, 99.5, 100.5]  # gaps up to open=100.0
+    res_short = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df_short},
+        COST,
+        entry_mode="close_confirm",
+        exit_mode="trailing_stop",
+        allow_short=True,
+        stop_atr_mult=1.0,
+        trail_atr_mult=1.5,
+        max_hold_bars=12,
+        entry_slippage_bps=0.0,
+    )
+    short_exit = next(t for t in res_short.trades if t["closing"])
+    assert short_exit["date"] == df_short.index[22]
+    assert short_exit["price"] == pytest.approx(100.0)
+
+
+def test_close_confirm_entry_bar_ignores_pre_entry_wick() -> None:
+    """close_confirm entry bar must not ratchet stop using pre-entry wick."""
+    df = _flat_4h(35, price=100.0, half_range=0.5)
+    # Bar 20: short close_confirm entry at 95.0 with huge pre-entry lower wick 80.0.
+    # Initial stop must stay 95.0 + 1.0*1.0 = 96.0 (not ratcheted below 95.0).
+    df.iloc[20] = [100.0, 100.5, 80.0, 95.0]
+    df.iloc[21] = [95.0, 96.5, 94.5, 96.2]
+
+    res = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df},
+        COST,
+        entry_mode="close_confirm",
+        exit_mode="trailing_stop",
+        allow_short=True,
+        stop_atr_mult=1.0,
+        trail_atr_mult=1.5,
+        max_hold_bars=12,
+        entry_slippage_bps=0.0,
+    )
+    exit_trade = next(t for t in res.trades if t["closing"])
+    assert exit_trade["date"] == df.index[21]
+    assert exit_trade["price"] == pytest.approx(96.0)
 
 
 def test_risk_per_trade_scales_notional_inversely_with_atr() -> None:

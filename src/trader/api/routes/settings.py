@@ -153,6 +153,7 @@ EDITABLE: dict[str, tuple[Any, Any]] = {
         _ENV,
         _ranged_decimal("auto_approve_max_loss_pct", "0.001", "0.10"),
     ),
+    "paper_auto_approve_all": (_ENV, _strict_bool("paper_auto_approve_all")),
 }
 
 
@@ -204,6 +205,17 @@ def put(key: str, body: SettingPut, session: Session = SessionDep) -> SettingOut
         value = validate(body.value)
     except (ValueError, TypeError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+
+    if key == "paper_auto_approve_all" and value is True:
+        cfg = get_settings()
+        if cfg.mode != "paper" or cfg.live_enabled:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "paper_auto_approve_all requires mode='paper' "
+                    "and live_enabled=false"
+                ),
+            )
 
     row = session.get(Setting, key)
     before = row.value if row is not None else None

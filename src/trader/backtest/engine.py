@@ -730,7 +730,9 @@ def run_intraday_vol_breakout_perp(
 
     slip = entry_slippage_bps / 10_000
     tt = 5.0 / 10_000
-    idx = pd.DatetimeIndex(sorted({ts for f in bars.values() for ts in f.index}))
+    idx = next(iter(bars.values())).index
+    for f in list(bars.values())[1:]:
+        idx = idx.union(f.index)
     atr = {s: _atr(bars[s], atr_period) for s in bars}
     taker_rate = cost.taker_fee + cost.slippage
 

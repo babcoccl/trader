@@ -186,12 +186,12 @@ def main() -> None:
     asset_universe = (
         [f"{a.strip().upper()}-USD" for a in args.assets.split(",") if a.strip()]
         if args.assets
-        else None
-    )
+        else []
+    ) or ["BTC-USD", "ETH-USD"]
     result = service.execute_backtest(
         BacktestParams(
             strategy_sleeve=sleeve,
-            **({"asset_universe": asset_universe} if asset_universe else {}),
+            asset_universe=asset_universe,
             start_date=start,
             end_date=end,
             starting_capital=args.capital,

@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     auto_approve_enabled: bool = False
     auto_approve_max_notional_usd: Decimal = Decimal("750")
     auto_approve_max_loss_pct: Decimal = Decimal("0.015")
+    # Unattended paper-only auto-approval (spec P3.1): when True AND
+    # mode == "paper" and not live_enabled, all pending plans auto-approve via
+    # approve() (risk.check_plan and halt still apply). Ignored in live mode.
+    paper_auto_approve_all: bool = False
 
     @property
     def symbol_list(self) -> tuple[str, ...]:

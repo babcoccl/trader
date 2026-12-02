@@ -252,6 +252,25 @@ def maybe_auto_approve(
         except ApprovalError:
             return False
         return True
+    if (
+        settings.mode == "paper"
+        and not settings.live_enabled
+        and overrides.paper_auto_approve_all
+    ):
+        # Unattended paper mode (spec P3.1): approve() still enforces
+        # risk.check_plan(), price freshness, audit_log, and the halt.
+        try:
+            approve(
+                session,
+                plan.id,
+                size_fraction=Decimal("1"),
+                clock=clock,
+                limits=limits,
+                actor="auto",
+            )
+        except ApprovalError:
+            return False
+        return True
     if not overrides.auto_approve_enabled:
         return False
     notional = sum(

@@ -31,6 +31,7 @@ KEYS = (
     "auto_approve_enabled",
     "auto_approve_max_notional_usd",
     "auto_approve_max_loss_pct",
+    "paper_auto_approve_all",
 )
 
 
@@ -48,6 +49,7 @@ class RuntimeConfig:
     auto_approve_enabled: bool
     auto_approve_max_notional_usd: Decimal
     auto_approve_max_loss_pct: Decimal
+    paper_auto_approve_all: bool
 
 
 def _dec(v: Any) -> Decimal:
@@ -97,5 +99,8 @@ def load_runtime_overrides(session: Session) -> RuntimeConfig:
         ),
         auto_approve_max_loss_pct=_dec(
             get("auto_approve_max_loss_pct", settings.auto_approve_max_loss_pct)
+        ),
+        paper_auto_approve_all=bool(
+            get("paper_auto_approve_all", settings.paper_auto_approve_all)
         ),
     )

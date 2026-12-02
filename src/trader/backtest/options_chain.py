@@ -86,7 +86,7 @@ def load_chain(path: Path) -> pd.DataFrame:
         & (out["ask"] >= out["bid"])
     )
     out = out.loc[valid].sort_values(["date", "expiry", "side", "strike"])
-    return out.reset_index(drop=True)
+    return cast(pd.DataFrame, out.reset_index(drop=True))
 
 
 def _structure_roles(
@@ -135,15 +135,14 @@ def select_chain_legs(
     if not in_band.empty:
         exp_pool = in_band
         exp_dte = cand_dte.loc[exp_pool.index]
-        best_idx = (exp_dte - dte_days).abs().idxmin()
-        chosen_expiry = cast(pd.Timestamp, exp_pool.loc[best_idx, "expiry"])
+        best_pos = int(np.argmin((exp_dte - dte_days).abs().to_numpy()))
+        chosen_expiry = cast(pd.Timestamp, exp_pool["expiry"].iloc[best_pos])
     else:
         ge = candidates[cand_dte >= dte_days]
         if ge.empty:
             return None
-        chosen_expiry = cast(
-            pd.Timestamp, ge.loc[cand_dte.loc[ge.index].idxmin(), "expiry"]
-        )
+        best_pos = int(np.argmin(cand_dte.loc[ge.index].to_numpy()))
+        chosen_expiry = cast(pd.Timestamp, ge["expiry"].iloc[best_pos])
 
     exp_slice = candidates[candidates["expiry"] == chosen_expiry]
     roles = _structure_roles(structure, short_delta, wing_delta)
@@ -156,8 +155,8 @@ def select_chain_legs(
                 pool = pos_bid
         if pool.empty:
             return None
-        best_row_idx = (pool["delta"].abs() - target_delta).abs().idxmin()
-        selected.append(pool.loc[best_row_idx])
+        best_pos = int(np.argmin((pool["delta"].abs() - target_delta).abs().to_numpy()))
+        selected.append(pool.iloc[best_pos])
 
     # Ensure vertical spreads have strictly ordered strikes (never collapsed).
     if structure == "iron_condor":
@@ -250,7 +249,7 @@ def run_real_chain_options(
     pos: _ChainPosition | None = None
     is_debit = is_debit_structure(structure)
 
-    for t in all_dates:
+    for idx_i, t in enumerate(all_dates):
         day_chain = by_date[t]
         spot = float(day_chain["spot"].iloc[0])
 
@@ -367,7 +366,9 @@ def run_real_chain_options(
                     )
                 )
                 cycle_returns[pos.entry_date] = realized_pnl / pos.entry_equity
-                turnover[t] += pos.units * pos.width / max(cash, 1e-9)
+                turnover.iloc[idx_i] = float(
+                    turnover.iloc[idx_i]
+                ) + pos.units * pos.width / max(cash, 1e-9)
                 pos = None
                 nav = cash
 
@@ -448,10 +449,12 @@ def run_real_chain_options(
                         entry_equity=nav,
                         close_debit_per_unit=credit_per_unit,
                     )
-                    entry_mask[t] = True
+                    entry_mask.iloc[idx_i] = True
                     cycles_opened += 1
                     credit_pct_spots.append(credit_per_unit / spot)
-                    turnover[t] += units * width / max(nav, 1e-9)
+                    turnover.iloc[idx_i] = float(
+                        turnover.iloc[idx_i]
+                    ) + units * width / max(nav, 1e-9)
                     trades.append(
                         engine.TradeFill(
                             date=t,
@@ -465,12 +468,13 @@ def run_real_chain_options(
                         )
                     )
 
-        nav_equity[t] = cash - (
+        nav_val = cash - (
             pos.units * pos.close_debit_per_unit if pos is not None else 0.0
         )
-        if pos is not None and nav_equity[t] > 0.0:
-            exposure[t] = pos.units * pos.width / nav_equity[t]
-        nav = float(nav_equity[t])
+        nav_equity.iloc[idx_i] = nav_val
+        if pos is not None and nav_val > 0.0:
+            exposure.iloc[idx_i] = pos.units * pos.width / nav_val
+        nav = float(nav_val)
 
     equity = nav_equity.copy()
     weights = pd.DataFrame({symbol: exposure}, index=all_dates)

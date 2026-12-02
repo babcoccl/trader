@@ -33,11 +33,43 @@ from trader.ledger.models import (
     Order,
     Plan,
     Setting,
+    ShadowMark,
+    ShadowTrade,
 )
 
 log = logging.getLogger(__name__)
 
 DEFAULT_DIGEST_TIME = "00:30"
+
+
+def _vrp_condor_summary(session: Session, day: date) -> dict[str, Any] | None:
+    mark = session.scalars(
+        select(ShadowMark)
+        .where(ShadowMark.sleeve == "vrp_condor", ShadowMark.day <= day)
+        .order_by(ShadowMark.day.desc(), ShadowMark.id.desc())
+        .limit(1)
+    ).first()
+    if mark is None:
+        return None
+    closed = list(
+        session.scalars(
+            select(ShadowTrade).where(
+                ShadowTrade.sleeve == "vrp_condor",
+                ShadowTrade.closed_at.is_not(None),
+            )
+        )
+    )
+    wins = sum(1 for t in closed if (t.pnl_usd or Decimal(0)) > Decimal(0))
+    losses = sum(1 for t in closed if (t.pnl_usd or Decimal(0)) <= Decimal(0))
+    return {
+        "day": mark.day.isoformat(),
+        "equity_usd": str(mark.equity_usd),
+        "status": "open" if mark.open_trades > 0 else "flat",
+        "open_trades": mark.open_trades,
+        "wins": wins,
+        "losses": losses,
+        "note": mark.note,
+    }
 
 
 def _digest_time(session: Session) -> tuple[int, int]:
@@ -355,6 +387,17 @@ def build(session: Session, day: date) -> Digest:
     ] or ["- No alarms."]
     lines.append("")
 
+    vrp_summary = _vrp_condor_summary(session, day)
+    if vrp_summary is not None:
+        lines.append("## Options shadow (vrp_condor)")
+        lines.append(
+            f"- Equity: {_money(Decimal(vrp_summary['equity_usd']))} | "
+            f"Status: {vrp_summary['status']} | "
+            f"Closed: {vrp_summary['wins']}W/{vrp_summary['losses']}L | "
+            f"{vrp_summary['note']}"
+        )
+        lines.append("")
+
     if not fill_rows:
         if any(d.action == "error" for d in daily):
             why = "the daily check failed with an error"
@@ -381,6 +424,8 @@ def build(session: Session, day: date) -> Digest:
         "fees": {ccy: str(fee) for ccy, fee in fees_by_ccy.items()},
         "alarms_raised": alarms_raised,
     }
+    if vrp_summary is not None:
+        stats["vrp_condor"] = vrp_summary
 
     row = session.scalar(select(Digest).where(Digest.day == day))
     if row is None:

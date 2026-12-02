@@ -58,6 +58,15 @@ SLEEVES: tuple[SleeveSpec, ...] = (
         True,
         0.5,
     ),
+    # Spec P3.3: shadow mode — records hypothetical IBIT/BTC iron condors, never trades.
+    SleeveSpec(
+        "vrp_condor",
+        "IBIT/BTC VRP iron condor in mixed high-DVOL",
+        "shadow",
+        frozenset({"mixed"}),
+        False,
+        0.05,
+    ),
 )
 
 

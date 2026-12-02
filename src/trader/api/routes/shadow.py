@@ -62,12 +62,12 @@ def _account_return(session: Session, first_mark: date | None) -> float | None:
 
 
 def _sleeve(session: Session, name: str) -> ShadowSleeveOut:
-    spec = sleeves.get(name)
-    description = getattr(
-        next(m for m in (*runner.DAILY, *runner.INTRADAY) if m.NAME == name),
-        "DESCRIPTION",
-        "",
-    )
+    mod = next(m for m in (*runner.DAILY, *runner.INTRADAY) if m.NAME == name)
+    try:
+        title = sleeves.get(name).title
+    except KeyError:
+        title = getattr(mod, "TITLE", name)
+    description = getattr(mod, "DESCRIPTION", "")
     marks = list(
         session.scalars(
             select(ShadowMark).where(ShadowMark.sleeve == name).order_by(ShadowMark.day)
@@ -97,7 +97,7 @@ def _sleeve(session: Session, name: str) -> ShadowSleeveOut:
 
     return ShadowSleeveOut(
         name=name,
-        title=spec.title,
+        title=title,
         description=description,
         started_on=marks[0].day if marks else None,
         days=len(marks),

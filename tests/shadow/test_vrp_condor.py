@@ -246,3 +246,16 @@ def test_idempotent_same_day_and_returns_none_when_vol_index_missing(
     assert vrp_condor.run(fb_empty.session(), clock) is None
     assert len(fb_empty.marks) == 0
     assert len(fb_empty.trades) == 0
+
+
+def test_shadow_api_route_lists_vrp_condor_without_keyerror() -> None:
+    """GET /api/shadow resolves vrp_condor from strategy.sleeves cleanly."""
+    from trader.api.routes import shadow as shadow_route
+
+    sess = MagicMock()
+    sess.scalars.return_value = []
+    out = shadow_route.shadow(session=sess)
+    names = [s.name for s in out.sleeves]
+    assert names == ["dip", "funding", "vrp_condor", "grid"]
+    vrp = next(s for s in out.sleeves if s.name == "vrp_condor")
+    assert "VRP iron condor" in vrp.title

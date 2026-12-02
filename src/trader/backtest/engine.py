@@ -787,12 +787,11 @@ def run_intraday_vol_breakout_perp(
     ) -> None:
         atr_now = atr[s].loc[ts]
         atr_val = float(atr_now) if pd.notna(atr_now) else pos["atr_prev"]
+        close_px = float(bar["close"])
         if pos["side"] > 0:
-            pos["stop"] = max(
-                pos["stop"], float(bar["high"]) - trail_atr_mult * atr_val
-            )
+            pos["stop"] = max(pos["stop"], close_px - trail_atr_mult * atr_val)
         else:
-            pos["stop"] = min(pos["stop"], float(bar["low"]) + trail_atr_mult * atr_val)
+            pos["stop"] = min(pos["stop"], close_px + trail_atr_mult * atr_val)
 
     prev: dict[str, pd.Series] = {}
     prev_atr: dict[str, float] = {}
@@ -815,7 +814,12 @@ def run_intraday_vol_breakout_perp(
                     bar["low"] <= pos["tp"] * (1 - tt)
                 )
             if stop_hit:
-                delta, exited = _close(ts, s, pos, pos["stop"], taker_rate)
+                stop_px = (
+                    min(float(bar["open"]), pos["stop"])
+                    if pos["side"] > 0
+                    else max(float(bar["open"]), pos["stop"])
+                )
+                delta, exited = _close(ts, s, pos, stop_px, taker_rate)
             elif tp_hit:
                 delta, exited = _close(ts, s, pos, pos["tp"], cost.maker_fee)
             elif held >= max_hold_bars:
@@ -929,7 +933,11 @@ def run_intraday_vol_breakout_perp(
                     delta, exited = _close(ts, s, pos, pos["stop"], taker_rate)
                     cash += delta
                     turnover[ts] += exited
-            if exit_mode == "trailing_stop" and s in positions:
+            if (
+                entry_mode == "intrabar_stop"
+                and exit_mode == "trailing_stop"
+                and s in positions
+            ):
                 _ratchet_stop(s, positions[s], bar, ts)
 
         for s, pos in positions.items():

@@ -827,3 +827,36 @@ Wave 4 — High-ROI Follow-Ups (Sized for Gemini Hydrogen, 1 Small PR Per Phase)
 - **Out of scope:** Grid search over ATR multipliers or live CFM order execution.
 
 > **🛑 RESEARCH GATE 4 (Owner Decision):** If ETH/SOL/XRP trailing `close_confirm` breakout clears `G1_OOS_SHARPE >= 0.75`, `G6_PLACEBO <= 0.05`, and improves 80/20 core Calmar, advance it alongside `vol_vrp_condor`; otherwise close out Track #2 (intraday perps) cleanly and focus all Phase 3 live/paper engineering on the Options Volatility Sleeve (`vol_vrp_condor` + any Gate 3 survivor).
+
+---
+
+### P2.12c Hotfix: Gap-aware stop fills & causal close-trailed stop in `run_intraday_vol_breakout_perp`
+
+- **Goal:** Eliminate the phantom gap-through stop-fill bug discovered during the Research Gate 4 forensic audit (where ratcheting off `bar["high"]`/`bar["low"]` on a reversal wick — including the `close_confirm` entry bar — placed `pos["stop"]` past `bar["close"]`, and the next bar's `stop_hit` filled at the phantom `pos["stop"]` price rather than `bar["open"]`).
+- **Depends on:** `P2.12b` (merged on `main`).
+- **Execution model:** Gemini Hydrogen.
+- **Files:**
+  - `src/trader/backtest/engine.py`
+  - `tests/backtest/test_trailing_breakout.py`
+- **Interfaces:**
+  - In `engine.run_intraday_vol_breakout_perp()`:
+    1. **Honest gap-aware stop exit price:** On every subsequent bar where `stop_hit` is True (both `fixed_tp` and `trailing_stop` modes), fill at the worse of `bar["open"]` and `pos["stop"]`:
+       - Long (`pos["side"] > 0`): `stop_px = min(float(bar["open"]), pos["stop"])`
+       - Short (`pos["side"] < 0`): `stop_px = max(float(bar["open"]), pos["stop"])`
+       Pass `stop_px` to `_close(ts, s, pos, stop_px, taker_rate)`.
+    2. **No pre-entry wick ratchet on `close_confirm`:** Only call `_ratchet_stop()` at the end of the entry bar when `entry_mode == "intrabar_stop"` (when `entry_mode == "close_confirm"`, entry occurs at `bar["close"]`, so that bar's intrabar wick predates entry).
+    3. **Close-referenced trailing stop:** In `_ratchet_stop()`, reference `float(bar["close"])` instead of `bar["high"]`/`bar["low"]`:
+       - Long: `pos["stop"] = max(pos["stop"], float(bar["close"]) - trail_atr_mult * atr_val)`
+       - Short: `pos["stop"] = min(pos["stop"], float(bar["close"]) + trail_atr_mult * atr_val)`
+       This guarantees a newly ratcheted stop never leaps past the bar's closing price on a reversal wick.
+- **Steps:**
+  1. Update `stop_hit` exit pricing, entry-bar ratchet guard, and `_ratchet_stop()` in `src/trader/backtest/engine.py`.
+  2. Update `tests/backtest/test_trailing_breakout.py` for close-referenced trailing stop math and add a dedicated regression test (`test_stop_fill_never_beats_bar_open_on_gap_through`) verifying that when `bar["open"]` gaps past `pos["stop"]`, the exit fills at `bar["open"]` (never better).
+  3. Confirm existing `tests/backtest/test_intraday_breakout.py` and `tests/backtest/test_candidates.py` pass unchanged.
+- **Tests (`tests/backtest/test_trailing_breakout.py`):**
+  - Existing rally-capture, monotonic-ratchet, `risk_per_trade`, union-index, and invalid-mode tests pass (updated for close-trailed stop formula).
+  - New gap-through regression test: long position with `stop = 105.0`, next bar opens at `100.0` (`low = 99.0`) -> exit fills at `100.0`, NOT `105.0`; mirror check for short position gapping up past stop -> fills at `bar["open"]`.
+  - New `close_confirm` entry-bar test: bar 20 has a huge wick (`low = 80.0`, `close = 95.0`) -> entry stop stays at `fill + stop_atr_mult * atr_prev` (never ratcheted below `close` by pre-entry wick).
+- **Done when:** `ruff check .`, `ruff format --check .`, `mypy src/trader` (CI), and `pytest tests/backtest/test_trailing_breakout.py tests/backtest/test_intraday_breakout.py tests/backtest/test_candidates.py` all pass.
+- **Out of scope:** Changing `fixed_tp` default behavior on non-gapping bars or editing live modules.
+

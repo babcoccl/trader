@@ -569,7 +569,7 @@ def _run_options_meta(
         dvol,
         entry_signal,
         symbol=symbol,
-        structure=cast(Structure, str(p.get("structure", "iron_condor"))),
+        structure=cast(Structure, str(p.get("structure", "iron_condor")).strip()),
         structure_series=structure_series,
         dte_days=int(p["dte_days"]),
         short_delta=float(p["short_delta"]),

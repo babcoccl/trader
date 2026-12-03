@@ -315,8 +315,8 @@ def vol_vrp_regime_structure(
     """
     labels = rules_on(regime_anchor(closes)).map(regime.trend)
     out = pd.Series(None, index=closes.index, dtype=object)
-    out[labels == "uptrend"] = uptrend_structure
-    out[labels == "mixed"] = mixed_structure
+    out[labels == "uptrend"] = uptrend_structure.strip()
+    out[labels == "mixed"] = mixed_structure.strip()
     return out
 
 

@@ -376,14 +376,14 @@ def run_defined_risk_options(
         eff_structure: Structure | None = structure
         if struct_s is not None:
             raw_struct = struct_s[t]
-            if (
-                raw_struct is None
-                or not isinstance(raw_struct, str)
-                or raw_struct == ""
-            ):
+            if not isinstance(raw_struct, str):
                 eff_structure = None
-            elif raw_struct in _STRUCTURE_VALUES:
-                eff_structure = cast(Structure, raw_struct)
+            else:
+                raw_struct = raw_struct.strip()
+                if raw_struct == "":
+                    eff_structure = None
+                elif raw_struct in _STRUCTURE_VALUES:
+                    eff_structure = cast(Structure, raw_struct)
 
         if (
             pos is None

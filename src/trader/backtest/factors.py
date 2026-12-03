@@ -19,6 +19,18 @@ import pandas as pd
 
 from trader.backtest import service
 from trader.backtest import stats as bt_stats
+from trader.backtest.macro_factors import (
+    cusum_vol_shift,
+    dxy_chg,
+    hash_ribbon_ratio,
+    hyg_mom,
+    macro_ffill,
+    metcalfe_addr_chg,
+    miner_rev_zscore,
+    nvt_zscore,
+    us10y_chg,
+    vix_level_z,
+)
 from trader.backtest.surface_factors import (
     daily_bipower_jump_ratio,
     daily_range_vol_spike,
@@ -320,6 +332,68 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
         "params": {"funding_window": 7},
         "bounds": {"funding_window": [1, 30]},
     },
+    "metcalfe_addr_chg": {
+        "category": "onchain",
+        "macro_cols": ("btc_active_addresses",),
+        "params": {"window": 30},
+        "bounds": {"window": [7, 90]},
+        "fn": metcalfe_addr_chg,
+    },
+    "nvt_zscore": {
+        "category": "onchain",
+        "macro_cols": ("btc_market_cap_usd", "btc_tx_vol_usd"),
+        "params": {"smooth": 14, "lookback": 180},
+        "bounds": {"smooth": [7, 30], "lookback": [90, 365]},
+        "fn": nvt_zscore,
+    },
+    "hash_ribbon_ratio": {
+        "category": "onchain",
+        "macro_cols": ("btc_hash_rate",),
+        "params": {"short": 30, "long": 60},
+        "bounds": {"short": [10, 60], "long": [30, 180]},
+        "fn": hash_ribbon_ratio,
+    },
+    "miner_rev_zscore": {
+        "category": "onchain",
+        "macro_cols": ("btc_miners_revenue_usd",),
+        "params": {"lookback": 365},
+        "bounds": {"lookback": [180, 730]},
+        "fn": miner_rev_zscore,
+    },
+    "vix_level_z": {
+        "category": "macro",
+        "macro_cols": ("vix_close",),
+        "params": {"lookback": 60},
+        "bounds": {"lookback": [20, 180]},
+        "fn": vix_level_z,
+    },
+    "us10y_chg_20d": {
+        "category": "macro",
+        "macro_cols": ("us10y_close",),
+        "params": {"window": 20},
+        "bounds": {"window": [5, 60]},
+        "fn": us10y_chg,
+    },
+    "dxy_chg_20d": {
+        "category": "macro",
+        "macro_cols": ("dxy_close",),
+        "params": {"window": 20},
+        "bounds": {"window": [5, 60]},
+        "fn": dxy_chg,
+    },
+    "hyg_mom_20d": {
+        "category": "macro",
+        "macro_cols": ("hyg_close",),
+        "params": {"window": 20},
+        "bounds": {"window": [5, 60]},
+        "fn": hyg_mom,
+    },
+    "cusum_vol_shift": {
+        "category": "vol",
+        "params": {"window": 60},
+        "bounds": {"window": [20, 180]},
+        "fn": cusum_vol_shift,
+    },
 }
 
 
@@ -383,6 +457,7 @@ def compute_asset_factors(
         surface = None
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     basis_data = service.load_basis(service.BASIS_CSV)
+    macro_onchain = service.load_macro_onchain(service.MACRO_ONCHAIN_CSV)
     out: dict[str, pd.Series] = {}
     for name, spec in FACTOR_SPECS.items():
         params = {**spec["params"], **overrides.get(name, {})}
@@ -434,6 +509,39 @@ def compute_asset_factors(
                     continue
                 fser = funding[col].astype(float).reindex(closes.index)
                 raw = _basis_minus_funding(front, fser, **params)
+        elif cat == "onchain":
+            macro_cols = cast(tuple[str, ...], spec["macro_cols"])
+            if macro_onchain is None or any(
+                macro_col not in macro_onchain.columns for macro_col in macro_cols
+            ):
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            if name == "nvt_zscore":
+                market_cap = (
+                    macro_onchain["btc_market_cap_usd"]
+                    .astype(float)
+                    .reindex(closes.index)
+                )
+                tx_vol = (
+                    macro_onchain["btc_tx_vol_usd"].astype(float).reindex(closes.index)
+                )
+                raw = nvt_zscore(market_cap, tx_vol, **params)
+            else:
+                series = (
+                    macro_onchain[macro_cols[0]].astype(float).reindex(closes.index)
+                )
+                raw = spec["fn"](series, **params)
+        elif cat == "macro":
+            macro_cols = cast(tuple[str, ...], spec["macro_cols"])
+            if macro_onchain is None or macro_cols[0] not in macro_onchain.columns:
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            series = macro_ffill(
+                macro_onchain[macro_cols[0]].astype(float),
+                cast(pd.DatetimeIndex, closes.index),
+                limit=3,
+            )
+            raw = spec["fn"](series, **params)
         elif cat == "macro_events":
             if macro_events is None:
                 out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
@@ -619,6 +727,7 @@ def run_board(
     ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     basis_data = service.load_basis(service.BASIS_CSV)
+    macro_onchain = service.load_macro_onchain(service.MACRO_ONCHAIN_CSV)
     rmask = regime_mask(closes, regime_filter)
     is_start = VOL_IS_START if target == "vrp" else IS_START
     is_end = VOL_IS_END if target == "vrp" else IS_END
@@ -665,6 +774,11 @@ def run_board(
                 missing = (
                     basis_data is None
                     or f"{asset}-USD_front_basis_ann" not in basis_data.columns
+                )
+            elif cat in {"onchain", "macro"}:
+                missing = macro_onchain is None or any(
+                    macro_col not in macro_onchain.columns
+                    for macro_col in cast(tuple[str, ...], spec["macro_cols"])
                 )
             elif cat == "macro_events":
                 missing = macro_events is None

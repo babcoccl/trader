@@ -104,26 +104,31 @@ def live_incubation_cone(
     }
 
 
-def _infer_periods_per_year(index: pd.Index) -> float:
-    """Observations-per-year implied by the calendar span of the index.
+def _infer_periods_per_year(n_returns: int, elapsed_days: int) -> float:
+    """Observations-per-year implied by the calendar span of a return series.
 
-    Weekday-only series (e.g. options session marks, which omit weekends)
-    yield ~260 rather than 365, so annualized metrics are not exaggerated.
+    ``n_returns`` returns cover exactly ``n_returns`` compounding intervals
+    over ``elapsed_days`` calendar days. Weekday-only series (e.g. options
+    session marks, which omit weekends) yield ~260 rather than 365, so
+    annualized metrics are not exaggerated.
     """
-    n = len(index)
-    if n < 2:
+    if n_returns < 1 or elapsed_days <= 0:
         return PERIODS_PER_YEAR
-    elapsed_days = (index[-1] - index[0]).days
-    if elapsed_days <= 0:
-        return PERIODS_PER_YEAR
-    return float(365.25 * (n - 1) / elapsed_days)
+    return float(365.25 * n_returns / elapsed_days)
 
 
-def _series_metrics(r_port: pd.Series) -> dict[str, float]:
+def _series_metrics(
+    r_port: pd.Series, span_start: pd.Timestamp | None = None
+) -> dict[str, float]:
     eq = (1.0 + r_port).cumprod()
     n = len(r_port)
-    periods_per_year = _infer_periods_per_year(r_port.index)
-    elapsed_days = (r_port.index[-1] - r_port.index[0]).days if n > 1 else 0
+    # The compounding clock starts one interval before the first return:
+    # ``r_port`` is indexed by end-of-period dates, so without ``span_start``
+    # (the date the first return accrues from) the first interval's time is
+    # dropped, exaggerating annualized figures.
+    clock_start = span_start if span_start is not None else r_port.index[0]
+    elapsed_days = (r_port.index[-1] - clock_start).days if n else 0
+    periods_per_year = _infer_periods_per_year(n, elapsed_days)
     years = elapsed_days / 365.25
     total = float(eq.iloc[-1]) if n else 1.0
     cagr = float(total ** (1.0 / years) - 1.0) if years > 0 and total > 0 else -1.0
@@ -173,8 +178,11 @@ def evaluate_portfolio(
     overlap_end = min(s.index.max() for s in normed.values())
     frame = pd.DataFrame(normed).sort_index().ffill()
     frame = frame.loc[overlap_start:overlap_end].dropna()
-    if frame.empty:
-        raise ValueError("sleeves share no overlapping dates")
+    if len(frame) < 2:
+        raise ValueError(
+            "sleeves share no overlapping dates: need at least two overlapping "
+            "equity marks to compute returns"
+        )
     rets = frame.pct_change().dropna()
 
     if weights is None:
@@ -201,14 +209,15 @@ def evaluate_portfolio(
         rets.to_numpy(dtype=float) @ w_vec, index=rets.index, name="portfolio"
     )
 
+    span_start = pd.Timestamp(frame.index[0])
     per_sleeve: dict[str, Any] = {}
     for name in names:
         per_sleeve[name] = {
             "kelly": independent_half_kelly(rets[name]),
-            "metrics": _series_metrics(rets[name].dropna()),
+            "metrics": _series_metrics(rets[name].dropna(), span_start=span_start),
         }
 
-    portfolio_metrics = _series_metrics(r_port)
+    portfolio_metrics = _series_metrics(r_port, span_start=span_start)
     cone = live_incubation_cone(r_port, seed=seed)
 
     return {

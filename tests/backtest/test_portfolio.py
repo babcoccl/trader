@@ -154,3 +154,22 @@ def test_weekday_only_series_not_misannualized() -> None:
     # 0.1% per weekday over ~260 weekdays is ~29.6% over one calendar year,
     # so CAGR should be near 29.6%, not the 44% a 365-period year implies.
     assert port["cagr"] == pytest.approx(1.001**260 - 1.0, rel=0.05)
+
+
+def test_two_mark_cagr_not_minus_hundred() -> None:
+    idx = pd.date_range("2024-01-01", periods=60, freq="D")
+    # Sleeve a spans all 60 days; sleeve b only the last 2 -> 2 overlapping
+    # equity marks, 1 compounding interval. CAGR must reflect 1 day of time,
+    # not zero elapsed time.
+    eq_a = pd.Series(np.linspace(1.0, 1.1, 60), index=idx)
+    eq_b = pd.Series([1.0, 1.01], index=idx[-2:])
+    out = evaluate_portfolio({"a": eq_a, "b": eq_b})
+    assert out["portfolio"]["cagr"] > 0.0
+
+
+def test_single_date_overlap_raises() -> None:
+    idx_a = pd.date_range("2024-01-01", periods=50, freq="D")
+    eq_a = pd.Series(np.linspace(1.0, 1.1, 50), index=idx_a)
+    eq_b = pd.Series([1.0], index=[idx_a[-1]])
+    with pytest.raises(ValueError, match="overlapping"):
+        evaluate_portfolio({"a": eq_a, "b": eq_b})

@@ -21,7 +21,7 @@ from trader.data import candles as candles_mod
 from trader.data.sources.base import SYMBOLS, Candle
 from trader.engine import daily_cycle
 from trader.ledger.models import Candle as CandleRow
-from trader.ledger.models import Decision, Plan, Setting, Signal
+from trader.ledger.models import Decision, Fill, Order, Plan, Setting, Signal
 from trader.plans import builder
 from trader.risk import engine as risk_engine
 
@@ -229,7 +229,7 @@ def session():
     eng = create_engine(TEST_URL)
     _alembic("upgrade", "head")
     with Session(eng) as s:
-        for table in (Plan, Decision, Signal, CandleRow, Setting):
+        for table in (Fill, Order, Plan, Decision, Signal, CandleRow, Setting):
             s.execute(delete(table))
         _seed_uptrend(s)
         s.commit()

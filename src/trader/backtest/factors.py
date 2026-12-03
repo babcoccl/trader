@@ -143,6 +143,28 @@ def _dow_return_bias(close: pd.Series, weeks: int = 26) -> pd.Series:
     )
 
 
+def _basis_ann_30d(front: pd.Series, window: int = 3) -> pd.Series:
+    """Smoothed annualized front-month futures basis."""
+    return front.rolling(window, min_periods=1).mean()
+
+
+def _basis_term_slope(back: pd.Series, front: pd.Series) -> pd.Series:
+    """Back minus front annualized basis (positive = steep contango)."""
+    return back - front
+
+
+def _basis_mom_14d(front: pd.Series, window: int = 14) -> pd.Series:
+    """Change in annualized front basis over ``window`` days."""
+    return front - front.shift(window)
+
+
+def _basis_minus_funding(
+    front: pd.Series, funding: pd.Series, funding_window: int = 7
+) -> pd.Series:
+    """Annualized front basis minus annualized 8h perp funding (x3/day)."""
+    return front - funding.rolling(funding_window, min_periods=1).mean() * 3.0 * 365.0
+
+
 # name -> (category, default params, param bounds, fn). ``fn`` is called
 # with the full unshifted inputs; the runner applies the causal shift(1)
 # uniformly so a factor on signal day D reads only data <= D-1.
@@ -278,6 +300,26 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
         "params": {"pre_days": 0, "post_days": 0},
         "bounds": {"pre_days": [0, 2], "post_days": [0, 2]},
     },
+    "basis_ann_30d": {
+        "category": "basis",
+        "params": {"window": 3},
+        "bounds": {"window": [1, 14]},
+    },
+    "basis_term_slope": {
+        "category": "basis",
+        "params": {},
+        "bounds": {},
+    },
+    "basis_mom_14d": {
+        "category": "basis",
+        "params": {"window": 14},
+        "bounds": {"window": [3, 60]},
+    },
+    "basis_minus_funding": {
+        "category": "basis",
+        "params": {"funding_window": 7},
+        "bounds": {"funding_window": [1, 30]},
+    },
 }
 
 
@@ -335,6 +377,7 @@ def compute_asset_factors(
     ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
     surface = ibit_surface_metrics(ibit_chain) if ibit_chain is not None else None
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
+    basis_data = service.load_basis(service.BASIS_CSV)
     out: dict[str, pd.Series] = {}
     for name, spec in FACTOR_SPECS.items():
         params = {**spec["params"], **overrides.get(name, {})}
@@ -362,6 +405,30 @@ def compute_asset_factors(
                 out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
                 continue
             raw = surface[spec["surface_col"]].astype(float).reindex(closes.index)
+        elif cat == "basis":
+            front_col = f"{asset}-USD_front_basis_ann"
+            back_col = f"{asset}-USD_back_basis_ann"
+            if (
+                basis_data is None
+                or front_col not in basis_data.columns
+                or back_col not in basis_data.columns
+            ):
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            front = basis_data[front_col].astype(float).reindex(closes.index)
+            back = basis_data[back_col].astype(float).reindex(closes.index)
+            if name == "basis_ann_30d":
+                raw = _basis_ann_30d(front, **params)
+            elif name == "basis_term_slope":
+                raw = _basis_term_slope(back, front)
+            elif name == "basis_mom_14d":
+                raw = _basis_mom_14d(front, **params)
+            else:  # basis_minus_funding
+                if funding is None or col not in funding.columns:
+                    out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                    continue
+                fser = funding[col].astype(float).reindex(closes.index)
+                raw = _basis_minus_funding(front, fser, **params)
         elif cat == "macro_events":
             if macro_events is None:
                 out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
@@ -542,6 +609,7 @@ def run_board(
     fixture_ok = service.FIXTURE.exists()
     ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
+    basis_data = service.load_basis(service.BASIS_CSV)
     rmask = regime_mask(closes, regime_filter)
     is_start = VOL_IS_START if target == "vrp" else IS_START
     is_end = VOL_IS_END if target == "vrp" else IS_END
@@ -583,6 +651,11 @@ def run_board(
             elif cat == "options_surface":
                 missing = ibit_chain is None or (
                     bool(spec.get("btc_only")) and asset != "BTC"
+                )
+            elif cat == "basis":
+                missing = (
+                    basis_data is None
+                    or f"{asset}-USD_front_basis_ann" not in basis_data.columns
                 )
             elif cat == "macro_events":
                 missing = macro_events is None

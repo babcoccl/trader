@@ -292,6 +292,7 @@ FACTORS_CSV = DATA_DIR / "factors_daily.csv"
 VOL_INDEX_CSV = DATA_DIR / "vol_index_daily.csv"
 IBIT_OPTIONS_CSV = DATA_DIR / "ibit_options_eod.csv"
 MACRO_EVENTS_CSV = DATA_DIR / "macro_events.csv"
+BASIS_CSV = DATA_DIR / "futures_basis_daily.csv"
 
 
 def load_funding(path: Path = FUNDING_CSV) -> pd.DataFrame | None:
@@ -338,6 +339,17 @@ def load_macro_events(path: Path = MACRO_EVENTS_CSV) -> pd.DataFrame | None:
     return pd.read_csv(path, parse_dates=["date"])
 
 
+def load_basis(path: Path = BASIS_CSV) -> pd.DataFrame | None:
+    """Daily dated-futures term basis, columns ``date, <SYM>-USD_front_basis_ann,
+    <SYM>-USD_back_basis_ann, <SYM>-USD_front_dte, <SYM>-USD_back_dte``.
+
+    Annualized front/back basis from the Deribit fetcher; None if absent.
+    """
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["date"]).set_index("date")
+
+
 def _read_intraday_csv(csv_path: Path) -> dict[str, pd.DataFrame]:
     d = pd.read_csv(csv_path, parse_dates=["timestamp"]).set_index("timestamp")
     symbols = [c[: -len("_open")] for c in d.columns if c.endswith("_open")]
@@ -373,6 +385,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("intraday_alts", ALT_INTRADAY_CSV),
         ("external_factors", FACTORS_CSV),
         ("vol_index", VOL_INDEX_CSV),
+        ("basis", BASIS_CSV),
     ):
         if not path.exists():
             out[name] = {"status": "missing"}

@@ -1,0 +1,563 @@
+# Phase 4: Backtesting Hardening & Validation Suite — Per-Session Specifications
+
+Written so that **Devin.ai (Lite model)** can execute **one small, atomic spec at a time** without making design choices or burning tokens scanning large files. Read `AGENTS.md`, `docs/SPECS.md` section A, and Section 0 below once, then **only** your assigned spec.
+
+> **Scope of `P4.0a`–`P4.0f`:** Backtesting, statistical validation, execution realism, stationarity pre-gating, and multi-sleeve portfolio diagnostics strictly inside `src/trader/backtest/`, backward-compatible fields in `src/trader/api/schemas.py` / `routes/backtest.py`, and `tests/backtest/`. **Never** edit live trading, risk, execution, ledger, or shadow modules. Clean extension seams remain open for Phase 4.1+ non-OHLC strategies (`IBIT` vol-surface + bipower jump + macro veto, futures basis/roll carry, on-chain/FRED macro overlays).
+
+---
+
+## 0. Conventions, Guardrails & Token-Saving Rules for Devin Sessions
+
+Follow every rule in `AGENTS.md` and `docs/SPECS.md` section A, plus these Phase 4 rules:
+
+1. **One spec, one branch, one PR:** Branch `devin/<spec-id>-<slug>` targeting `main` of `babcoccl/trader`. Stop after opening the PR; do not start the next spec.
+2. **Hard live-safety invariants (NEVER violate):**
+   - Never edit `src/trader/risk/`, `src/trader/plans/`, `src/trader/execution/`, `src/trader/engine/`, `src/trader/ledger/`, or `src/trader/shadow/`.
+   - Never weaken live/paper approval requirements or the live/paper `35%` drawdown halt. (Note: Davey's `-0.40` Monte Carlo ruin threshold in `P4.0a` is **strictly a backtest simulation parameter**, not a live risk limit.)
+   - Never import `research/` from `src/`, never use real API keys, never place real orders, never commit vendor CSVs (`ibit_options_eod.csv`, `raw_ibit_eod.csv`, `ibit_canonical.csv`).
+3. **Zero new third-party dependencies:** `pyproject.toml` has `numpy`, `pandas`, `pydantic`, `fastapi` — **NO `scipy` and NO `statsmodels`**. All math MUST use Python 3.12 stdlib (`math`, `statistics.NormalDist`) + `numpy` + `pandas` only, passing `mypy --strict`.
+4. **Files rule:** Create or modify **only** the files listed under **Files** in your assigned spec. Respect each spec's **Read budget** so you do not read 2,000-line files unnecessarily.
+5. **Token-efficiency discipline (for `caveman` / `ponytail` / `rtk`):**
+   - Keep chat/status updates and PR prose terse (`caveman` style). **Never compress Python code, type annotations, formulas, docstrings, or test assertions.**
+   - During development, run **only** your spec's targeted test file (`pytest tests/backtest/test_<name>.py -q --tb=short`) and targeted `ruff`/`mypy` checks. Run the full suite **once** at the end before opening the PR.
+   - If `rtk` (Rust Token Killer) is installed in the VM, prefix noisy shell checks with `rtk` (e.g., `rtk pytest -q --tb=short`).
+6. **Checks (document both forms in any docs/PRs):**
+   - Linux / macOS: `ruff check . && ruff format --check . && mypy src/trader && pytest -q --tb=short`
+   - Windows PowerShell: `ruff check .; ruff format --check .; mypy src/trader; pytest -q --tb=short`
+
+---
+
+## 1. Reusable One-Swap Devin Session Prompt
+
+Copy the block below into Devin and replace **`P4.0a`** in **one place** (`SPEC_ID`):
+
+```text
+SPEC_ID = P4.0a
+
+Implement ONLY spec `SPEC_ID` from `docs/PHASE4_SPECS.md` on branch `devin/<spec-id>-<slug>` (exact slug in `docs/PHASE4_SPECS.md` section 2) and open one PR to `main`.
+
+Token-efficiency & model rules:
+- Use terse `caveman` style for chat narration and PR summary ONLY. Never compress Python code, type hints, formulas, docstrings, or tests.
+- Read ONLY `AGENTS.md`, `docs/PHASE4_SPECS.md` section 0, and your assigned `SPEC_ID` section — do NOT read other specs or unrelated modules.
+- Obey the spec's "Read budget" line ranges (do not dump full 2,000-line files).
+- Zero new pip dependencies (use Python 3.12 stdlib `math`/`statistics.NormalDist` + `numpy`/`pandas` only).
+- Iterate with targeted checks (`pytest <spec_test> -q --tb=short`), then run the full gate ONCE before PR:
+  `ruff check . && ruff format --check . && mypy src/trader && pytest -q --tb=short`
+- If anything contradicts the codebase or is ambiguous, stop and ask instead of guessing.
+```
+
+---
+
+## 2. Execution Sequence
+
+```text
+P4.0a (Pure math: stats.py — DSR, moments, Sortino/CVaR, concentration, Davey MC, BH-FDR)
+  │
+  ▼
+P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_DSR & oos_q)
+  │
+  ├──► P4.0c (Sweep Romano-Wolf / Reality Check, parameter plateau, unanchored WFA WFE)
+  │
+  ├──► P4.0d (Execution realism: trade-through limit helper, convex/directional slippage, universe audit)
+  │
+  ├──► P4.0e (Pre-backtest stationarity gate: pure-NumPy ADF, Hurst exponent, OU half-life)
+  │
+  └──► P4.0f (Multi-sleeve allocator: Half-Kelly + worst-shock cap, corr audit, Davey 180d live cone)
+  │
+  └──► [Optional] P4.0g (React UI: display DSR/MC/quit-point/oos_q — run on Devin Standard+)
+```
+
+| Spec | Branch Slug | Target Model | ~Scope | Depends On |
+|---|---|---|---|---|
+| `P4.0a` | `devin/p4.0a-backtest-stats-math` | Devin Lite | ~160 LOC + tests (2 new files) | `main` |
+| `P4.0b` | `devin/p4.0b-wire-dsr-mc-fdr` | Devin Lite | ~150 LOC + tests | `P4.0a` |
+| `P4.0c` | `devin/p4.0c-sweep-rw-wfa-plateau` | Devin Lite | ~190 LOC + tests | `P4.0b` |
+| `P4.0d` | `devin/p4.0d-execution-realism-hygiene` | Devin Lite | ~150 LOC + tests | `main` (or `P4.0b`) |
+| `P4.0e` | `devin/p4.0e-stationarity-pregate` | Devin Lite | ~140 LOC + tests | `P4.0b` |
+| `P4.0f` | `devin/p4.0f-portfolio-allocator-cone` | Devin Lite | ~170 LOC + tests | `P4.0b` |
+| `P4.0g` *(opt)* | `devin/p4.0g-backtest-ui-metrics` | **Devin Standard+** | ~140 LOC TSX + Vitest | `P4.0b` |
+
+*(After `P4.0b` merges, `P4.0c`, `P4.0d`, `P4.0e`, and `P4.0f` touch mostly disjoint modules and can be executed sequentially or carefully rebased in order `c → d → e → f`.)*
+
+---
+
+## 3. Specifications
+
+---
+
+### P4.0a Pure-Math Backtest Statistics, DSR, Davey Monte Carlo & BH-FDR
+
+- **Goal:** Create a zero-dependency, `mypy --strict`-clean pure-math module `src/trader/backtest/stats.py` implementing Bailey & López de Prado Deflated Sharpe Ratio (DSR), return moments, universal Sortino & CVaR-99, trade PnL concentration, Davey's 2,500-run trade-reshuffling Monte Carlo (with `-40%` ruin floor and live quit-point drawdown), and Benjamini-Hochberg FDR `q`-values.
+- **Depends on:** `main`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0a-backtest-stats-math`.
+- **Read budget:** Do NOT read `service.py` or `engine.py`. Only inspect `pyproject.toml` if verifying dependencies.
+- **Files:**
+  - `src/trader/backtest/stats.py` *(new)*
+  - `tests/backtest/test_stats.py` *(new)*
+- **Interfaces (`src/trader/backtest/stats.py`):**
+
+  ```python
+  from collections.abc import Sequence
+
+  EULER_MASCHERONI: float = 0.5772156649015329
+  DEFAULT_N_TRIALS: int = 60
+  DEFAULT_MC_SIMS: int = 2500
+  DEFAULT_MC_RUIN_DD: float = -0.40  # Davey 40% backtest MC ruin threshold (not live halt)
+
+  def return_moments(returns: Sequence[float] | np.ndarray) -> dict[str, float]: ...
+  def tail_risk_metrics(
+      returns: Sequence[float] | np.ndarray, periods_per_year: float
+  ) -> dict[str, float]: ...
+  def deflated_sharpe_ratio(
+      returns: Sequence[float] | np.ndarray,
+      n_trials: int = DEFAULT_N_TRIALS,
+      trial_sr_std: float | None = None,
+  ) -> dict[str, float]: ...
+  def trade_concentration(closing_pnls: Sequence[float]) -> dict[str, float]: ...
+  def monte_carlo_trades(
+      trade_returns: Sequence[float],
+      trades_per_year: float,
+      *,
+      n_sims: int = DEFAULT_MC_SIMS,
+      ruin_dd: float = DEFAULT_MC_RUIN_DD,
+      hist_max_dd: float = 0.0,
+      seed: int = 42,
+  ) -> dict[str, float | bool]: ...
+  def two_sided_normal_p(t_stat: float) -> float: ...
+  def benjamini_hochberg_fdr(p_values: Sequence[float | None]) -> list[float | None]: ...
+  ```
+
+- **Exact Formulas & Steps:**
+  1. Use `from statistics import NormalDist`; instantiate `_STD_NORM = NormalDist(0.0, 1.0)` for exact `cdf(z)` and `inv_cdf(p)` (no `scipy`).
+  2. `return_moments(returns)`: convert to 1D float64 array and filter `np.isfinite`. Let `n = len(r)`. If `n < 4` or `float(np.std(r, ddof=0)) <= 1e-15`, return `{"n_obs": float(n), "skewness": 0.0, "excess_kurtosis": 0.0}`. Otherwise let `z = (r - r.mean()) / np.std(r, ddof=0)`:
+     - `skewness = float(np.mean(z ** 3))`
+     - `excess_kurtosis = float(np.mean(z ** 4) - 3.0)`
+  3. `tail_risk_metrics(returns, periods_per_year)`: filter finite `r`. If `len(r) < 2` or `periods_per_year <= 0`: return `{"sortino": 0.0, "cvar_99": 0.0}`.
+     - `downside_dev = float(np.sqrt(np.mean(np.minimum(r, 0.0) ** 2)))`
+     - `sortino = float(np.mean(r) / downside_dev * math.sqrt(periods_per_year))` if `downside_dev > 1e-15` else `0.0`
+     - `cutoff = float(np.quantile(r, 0.01))`; `cvar_99 = float(np.mean(r[r <= cutoff]))`
+     - Clamp any non-finite outputs to `0.0`.
+  4. `deflated_sharpe_ratio(returns, n_trials=DEFAULT_N_TRIALS, trial_sr_std=None)`:
+     - If `n_trials < 1`: raise `ValueError("n_trials must be >= 1")`.
+     - Filter finite `r`. Let `t = len(r)`. If `t < 4`: return `{"dsr": 0.0, "sr_hat": 0.0, "sr_star": 0.0, "skewness": 0.0, "excess_kurtosis": 0.0, "n_obs": float(t), "n_trials": float(n_trials)}`.
+     - Per-period (non-annualized!) sample Sharpe: `s = float(np.std(r, ddof=1))`; if `s <= 1e-15`, return `dsr=0.0, sr_hat=0.0, sr_star=0.0, ...`. Otherwise `sr_hat = float(np.mean(r) / s)`.
+     - Moments `skew = m["skewness"]`, `ex_kurt = m["excess_kurtosis"]`.
+     - Benchmark per-period Sharpe `sr_star`:
+       - If `n_trials == 1`: `sr_star = 0.0`.
+       - Else let `sigma_sr = float(trial_sr_std) if (trial_sr_std is not None and trial_sr_std > 0) else 1.0 / math.sqrt(t)` and:
+         `sr_star = sigma_sr * ((1.0 - EULER_MASCHERONI) * _STD_NORM.inv_cdf(1.0 - 1.0 / n_trials) + EULER_MASCHERONI * _STD_NORM.inv_cdf(1.0 - 1.0 / (n_trials * math.e)))`.
+     - Variance factor: `denom_var = max(1e-12, 1.0 - skew * sr_hat + ((ex_kurt + 2.0) / 4.0) * (sr_hat ** 2))`.
+     - Test statistic: `z = (sr_hat - sr_star) * math.sqrt(t - 1) / math.sqrt(denom_var)`.
+     - `dsr = float(_STD_NORM.cdf(z))`.
+  5. `trade_concentration(closing_pnls)`:
+     - Filter finite values. `total_net = float(sum(pnls))`; `pos = sorted((p for p in pnls if p > 0.0), reverse=True)`.
+     - If `not pos` or `total_net <= 0.0`: return `{"top5_pnl_share": 0.0, "max_trade_pnl_share": 0.0}`.
+     - `top5_pnl_share = float(sum(pos[:5]) / total_net)` (intentionally unclamped: values `> 1.0` flag strategies whose top 5 wins subsidize net losses elsewhere).
+     - `max_trade_pnl_share = float(pos[0] / total_net)`.
+  6. `monte_carlo_trades(trade_returns, trades_per_year, *, n_sims=2500, ruin_dd=-0.40, hist_max_dd=0.0, seed=42)`:
+     - Filter finite `tr = np.asarray(..., dtype=float)`. If `len(tr) < 5` or `trades_per_year <= 0.0` or `n_sims < 1`: return `{"mc_sufficient": False, "mc_median_ret": 0.0, "mc_median_dd": 0.0, "mc_dd95": 0.0, "mc_ruin_prob": 0.0, "mc_ret_dd": 0.0, "quit_dd_limit": 0.0}`.
+     - `steps = max(1, int(round(trades_per_year)))`.
+     - `rng = np.random.default_rng(seed)`; `idx = rng.integers(0, len(tr), size=(n_sims, steps))`; `sampled = tr[idx]`.
+     - `growth = np.maximum(1.0 + sampled, 1e-9)`; `paths = np.concatenate([np.ones((n_sims, 1)), np.cumprod(growth, axis=1)], axis=1)`.
+     - `peaks = np.maximum.accumulate(paths, axis=1)`; `max_dds = (paths / peaks - 1.0).min(axis=1)` (negative floats).
+     - `end_rets = paths[:, -1] - 1.0`.
+     - `mc_median_ret = float(np.median(end_rets))`; `mc_median_dd = float(np.median(max_dds))`; `mc_dd95 = float(np.quantile(max_dds, 0.05))`; `mc_ruin_prob = float(np.mean(max_dds <= ruin_dd))`; `mc_ret_dd = float(mc_median_ret / abs(mc_median_dd))` if `mc_median_dd < 0.0` else `0.0`.
+     - Live retirement quit-point DD (negative float, tighter of `1.5×` historical DD and 95th-pct MC DD): if `hist_max_dd < 0.0`, `quit_dd_limit = -min(1.5 * abs(hist_max_dd), abs(mc_dd95))`, else `quit_dd_limit = mc_dd95`.
+     - Return dict with `"mc_sufficient": True` plus the six floats.
+  7. `two_sided_normal_p(t_stat)`: if not `math.isfinite(t_stat)`, return `float("nan")`; else `2.0 * (1.0 - _STD_NORM.cdf(abs(t_stat)))`.
+  8. `benjamini_hochberg_fdr(p_values)`: collect valid indices where `p is not None and math.isfinite(p)`. Let `m = len(valid)`. If `m == 0`, return `[None for _ in p_values]`. Sort valid `(idx, p)` by `p` ascending; compute `raw[k] = p_k * m / (k + 1)` (0-indexed `k`); enforce monotone non-decreasing from right to left (`q[k] = min(raw[k], q[k+1])`), clamp `[0.0, 1.0]`, place back at original indices (`None` for invalid inputs).
+- **Tests (`tests/backtest/test_stats.py`):**
+  1. `deflated_sharpe_ratio` monotonicity: on a fixed seeded normal return series (`n=1000`, positive drift), `dsr(n_trials=1) > dsr(n_trials=10) > dsr(n_trials=60) > dsr(n_trials=500)`; `n_trials=0` raises `ValueError`; constant zero-variance series returns `dsr == 0.0`; negative skewness reduces DSR vs symmetric series with identical mean/std; golden check verifying `sr_star` at `n_trials=60, t=1000` matches the explicit Euler-Mascheroni formula to `1e-9`.
+  2. `return_moments` & `tail_risk_metrics`: symmetric series gives `|skewness| < 0.05`; left-tail outlier drives negative `skewness`, positive `excess_kurtosis`, and `cvar_99 < 0`; positive-only series gives `sortino == 0.0` (zero downside dev) and finite `cvar_99`.
+  3. `trade_concentration`: `[50, 30, 10, 5, 5, 0]` gives `top5_pnl_share == 1.0`, `max_trade_pnl_share == 0.5`; net-negative PnL list gives `0.0`; winners offset by losers (`[100, 100, 100, 100, 100, -400]`) gives `top5_pnl_share == 5.0`.
+  4. `monte_carlo_trades`: deterministic given `seed=42`; `< 5` trades returns `mc_sufficient is False`; all-negative trades (`[-0.10]*20`) yields `mc_ruin_prob == 1.0` at `ruin_dd=-0.40`; verify `quit_dd_limit == -min(1.5 * abs(hist_max_dd), abs(mc_dd95))` sign & value.
+  5. `benjamini_hochberg_fdr`: exact golden vector `[0.001, 0.01, 0.04, 0.50, None]` → `[0.004, 0.02, 0.053333..., 0.50, None]` within `1e-6`, monotone non-decreasing, preserves `None` positions.
+- **Done when:** All unit tests in `tests/backtest/test_stats.py` pass; `ruff check .`, `ruff format --check .`, `mypy src/trader`, and full `pytest` are green.
+- **Out of scope:** Wiring into `service.py`, `factors.py`, `schemas.py`, or CLI (that is `P4.0b`).
+
+---
+
+### P4.0b Wire DSR, Sortino/CVaR, Trade Concentration, Davey MC & Factor BH-FDR
+
+- **Goal:** Wire `src/trader/backtest/stats.py` into `service.py`, `factors.py`, `schemas.py`, and `__main__.py` so every backtest reports `sortino`, `cvar_99`, `skewness`, `excess_kurtosis`, `dsr`, `n_trials`, `top5_pnl_share`, `monte_carlo` (`mc_dd95`, `mc_ruin_prob`, `quit_dd_limit`), overfitting warnings, and gate `G7_DSR`, and every Factor Board run computes `oos_p` and BH-FDR `oos_q` (`PASS` requires `oos_q <= 0.10`).
+- **Depends on:** `P4.0a`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0b-wire-dsr-mc-fdr`.
+- **Read budget (strict — do NOT read lines 1–1250 of `service.py`):**
+  - `src/trader/backtest/service.py`: read ONLY `_split_stats` (~L1295–L1361), `_compact` (~L1403–L1696), `_report` (~L1840–L1917), and `_missing_data_result` (~L1263–L1293).
+  - `src/trader/backtest/factors.py`: read ONLY `_verdict` (~L379–L396), `run_board` (~L443–L593), and `render_compact` (~L665–L723).
+  - `src/trader/api/schemas.py`: read ONLY `BacktestParams` (~L339–L376) and `FactorScoreRow` (~L465–L480).
+  - `src/trader/backtest/__main__.py`: read full file (215 lines).
+- **Files:**
+  - `src/trader/backtest/service.py`
+  - `src/trader/backtest/factors.py`
+  - `src/trader/api/schemas.py`
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_dsr_and_fdr_wiring.py` *(new)*
+  - *(Update any existing test in `tests/backtest/` ONLY if an exact-keys assertion fails due to new optional fields; explain in PR if touched.)*
+- **Interfaces:**
+  1. `schemas.BacktestParams`: add optional `n_trials: int = Field(default=60, ge=1)` (backward-compatible default).
+  2. `schemas.FactorScoreRow`: add optional `oos_p: float | None = None` and `oos_q: float | None = None`.
+  3. `__main__.py`: add CLI flag `--n-trials` (`type=int, default=60`) passed to `BacktestParams(..., n_trials=args.n_trials)` (both single-strategy and `--sweep-all`).
+  4. `service._split_stats`: add keys `"sortino"`, `"cvar_99"`, `"skewness"`, `"excess_kurtosis"`, `"top5_pnl_share"`, `"max_trade_pnl_share"` to every split dict (all `0.0` when empty).
+  5. `service._compact`:
+     - Compute `dsr_info = stats.deflated_sharpe_ratio(oos_bar_rets, n_trials=params.n_trials)` on the OOS equity return series (`metric_result.equity.loc[oos_start:].pct_change().dropna()`).
+     - Compute `mc_info = stats.monte_carlo_trades(oos_trade_rets, trades_per_year=oos_trades_per_yr, hist_max_dd=splits[oos_split]["max_dd"])` using OOS closing fills normalized by lagged NAV (`t["pnl"] / nav`, same NAV lookup pattern as `fee_drag` in `_split_stats`).
+     - Compute `overfit_warnings: list[str]`:
+       - Append `"IS_SHARPE_GT_3"` if IS split `sharpe > 3.0`.
+       - Append `"HIGH_CONCENTRATION_TOP5"` if OOS `top5_pnl_share > 0.65` and OOS closing trades `>= 5`.
+       - Append `"HIGH_PARAM_DENSITY"` if `len(params.params) > 5` and OOS closing trades `< 500`.
+     - Add gate `gates["G7_DSR"]`: `"INFO"` if `params.n_trials <= 1`, `"PASS"` if `dsr_info["dsr"] >= 0.95`, else `"FAIL"`. (In `_missing_data_result`, add `"G7_DSR": "INFO"`.)
+     - Add to `compact` dict: `"dsr": dsr_info`, `"monte_carlo": mc_info`, `"overfit_warnings": overfit_warnings`.
+     - Update `_report(compact)` to print two concise lines before `gates:`:
+       - `forensics: sortino {s:.2f} cvar99 {c:.2%} skew {sk:.2f} kurt {ku:.2f} top5 {t5:.0%} dsr {dsr:.3f} (N={n})`
+       - `monte_carlo: med_ret {r:.1%} med_dd {dd:.1%} dd95 {dd95:.1%} ruin40 {rp:.1%} quit_dd {qd:.1%}` (or `monte_carlo: insufficient` when `not mc_sufficient`), plus `warnings: ...` if non-empty.
+  6. `factors.py`:
+     - In `run_board`, compute `oos_p = stats.two_sided_normal_p(float(oos_s["t_eff"]))` for every row; after collecting all rows for the board run, compute `q_vals = stats.benjamini_hochberg_fdr([r["oos_p"] for r in rows])` and set each row's `"oos_q" = _clean(q)`.
+     - Recompute `verdict` after `oos_q` is known: `PASS` requires existing `_verdict(...) == "PASS"` **AND** `oos_q is not None and oos_q <= 0.10`. If `_verdict` was `"PASS"` but `oos_q > 0.10`, downgrade to `"WATCH"`.
+     - Add `oos_q` column to `render_compact` table (`factor | asset | h | is_ic | oos_ic | oos_t_eff | oos_q | {spread_label} | verdict`).
+- **Tests (`tests/backtest/test_dsr_and_fdr_wiring.py`):**
+  1. Running `execute_backtest` on `regime_composite` populates `splits["oos_2022_plus"]` with finite `sortino`, `cvar_99`, `skewness`, `excess_kurtosis`, `top5_pnl_share`, and `compact_summary` with `dsr`, `monte_carlo`, `overfit_warnings`, and `gates["G7_DSR"]`.
+  2. Passing `n_trials=1` yields `gates["G7_DSR"] == "INFO"`; passing `n_trials=500` lowers `dsr["dsr"]` strictly compared to `n_trials=5`.
+  3. `compact_report` includes both `forensics:` and `monte_carlo:` lines.
+  4. `factors.run_board` populates `oos_p` and `oos_q` on every row, `FactorScoreRow(**r)` validates cleanly, and no row with `oos_q > 0.10` receives verdict `"PASS"`.
+  5. CLI `--n-trials 100` parses without error via `subprocess` or `main` monkeypatch.
+- **Done when:** All tests pass; CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
+- **Out of scope:** React UI changes (`P4.0g`), sweep-level Romano-Wolf (`P4.0c`).
+
+---
+
+### P4.0c Sweep Romano-Wolf Reality Check, Parameter Plateau & Unanchored WFA
+
+- **Goal:** Add `src/trader/backtest/validation.py` with three pure-NumPy anti-overfitting validation tools from Lai & Xing, Kaufman, and Davey: (1) sweep-level **White's Reality Check & Romano-Wolf stepdown bootstrap**, (2) **parameter stability plateau** evaluator, and (3) **unanchored rolling Walk-Forward Analysis (`WFE`)**, plus optional CLI flags in `__main__.py`.
+- **Depends on:** `P4.0b`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0c-sweep-rw-wfa-plateau`.
+- **Read budget:** Read ONLY `src/trader/backtest/__main__.py` (~220 lines) and `src/trader/api/routes/backtest.py` lines 60–125 (`_run_sweep`). Do NOT read full `service.py`.
+- **Files:**
+  - `src/trader/backtest/validation.py` *(new)*
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_validation.py` *(new)*
+- **Interfaces (`src/trader/backtest/validation.py`):**
+
+  ```python
+  def reality_check_romano_wolf(
+      returns_matrix: pd.DataFrame,
+      *,
+      n_boot: int = 500,
+      block_size: int = 10,
+      seed: int = 42,
+  ) -> dict[str, Any]:
+      """Circular block bootstrap White's Reality Check + Romano-Wolf stepdown.
+      Returns:
+        {
+          "white_rc_p": float,
+          "romano_wolf_p": dict[str, float],
+          "n_strategies": int,
+          "n_obs": int,
+        }
+      """
+
+  def plateau_stability(
+      base_params: BacktestParams,
+      param_grid: dict[str, list[Any]],
+      *,
+      oos_split: str = "oos_2022_plus",
+  ) -> dict[str, Any]:
+      """Evaluate Cartesian grid of parameter neighbors sharing one weights_cache.
+      Returns:
+        {
+          "n_combos": int,
+          "base_sharpe": float,
+          "median_sharpe": float,
+          "min_sharpe": float,
+          "pct_profitable": float,
+          "sharpe_retention": float,
+          "verdict": "PASS" | "FAIL",
+          "rows": list[dict[str, Any]],
+        }
+      """
+
+  def unanchored_wfa(
+      params: BacktestParams,
+      *,
+      is_days: int = 730,
+      oos_days: int = 365,
+      step_days: int = 365,
+  ) -> dict[str, Any]:
+      """Unanchored rolling IS/OOS splits over params.start_date..params.end_date.
+      Returns:
+        {
+          "n_windows": int,
+          "wfe": float,              # stitched OOS CAGR / mean IS CAGR
+          "stitched_oos_cagr": float,
+          "stitched_oos_max_dd": float,
+          "pct_positive_oos": float,
+          "windows": list[dict[str, Any]],
+        }
+      """
+  ```
+
+- **Exact Formulas & Steps:**
+  1. `reality_check_romano_wolf`:
+     - Align `returns_matrix` (columns = strategy names, rows = periodic returns), drop rows with all-NaN, fill remaining NaN with `0.0`. Let shape be `(T, K)`. If `T < 20` or `K < 1`, return `white_rc_p=1.0`, `romano_wolf_p={c: 1.0 ...}`.
+     - Test statistic per strategy `k`: `t_k = mean(r_k) / std(r_k, ddof=1) * sqrt(T)` (0.0 if std <= 1e-15).
+     - Center returns under null: `r_null = r - r.mean(axis=0, keepdims=True)`.
+     - Draw `n_boot` circular block bootstrap samples of length `T` using fixed `block_size` and `rng = np.random.default_rng(seed)`. Compute bootstrap t-stats `t_boot` of shape `(n_boot, K)`.
+     - **White's RC:** `max_boot = t_boot.max(axis=1)`; `white_rc_p = float((1 + np.sum(max_boot >= t_obs.max())) / (n_boot + 1))`.
+     - **Romano-Wolf stepdown:** Sort strategies by `t_obs` descending (`order`). Initialize active set `S = set(range(K))`, `prev_p = 0.0`. Step through `idx` in `order`: compute `max_S = t_boot[:, list(S)].max(axis=1)`, `p_raw = float((1 + np.sum(max_S >= t_obs[idx])) / (n_boot + 1))`, enforce monotonicity `p_adj = max(prev_p, p_raw)`, store for `col[idx]`, set `prev_p = p_adj`, remove `idx` from `S`.
+  2. `plateau_stability`:
+     - Build Cartesian product (`itertools.product`) of `param_grid` (cap at 64 combos; raise `ValueError` if product > 64 to prevent accidental grid mining).
+     - Run `service.execute_backtest` on `base_params` (with `include_series=False`) and each combo (merging combo into `params`), sharing a single `weights_cache`.
+     - Extract OOS `sharpe` and `cagr` from each run's `compact_summary["splits"]` (fallback to `"oos_2024_plus"` if `oos_split` absent).
+     - `pct_profitable = mean(cagr > 0)`; `sharpe_retention = median_sharpe / base_sharpe` if `base_sharpe > 0` else `0.0`; `verdict = "PASS"` if `pct_profitable >= 0.70 and sharpe_retention >= 0.65` else `"FAIL"`.
+  3. `unanchored_wfa`:
+     - Run `execute_backtest(params)` once with `include_series=True` (or use the equity curve directly for fixed-parameter OOS stability across rolling unanchored windows: slice `[w_start, w_start + is_days)` as IS and `[w_start + is_days, w_start + is_days + oos_days)` as OOS, advancing by `step_days`).
+     - Compute per-window IS CAGR and OOS CAGR from equity curve segments; stitch OOS daily returns sequentially to compute `stitched_oos_cagr` and `stitched_oos_max_dd`; `wfe = stitched_oos_cagr / mean_is_cagr` if `mean_is_cagr > 0` else `0.0`.
+  4. CLI in `__main__.py`: add `--wfa` (runs `unanchored_wfa` on `--strategy` and prints compact JSON/summary) and `--plateau-grid` (JSON dict string passed to `plateau_stability`).
+- **Tests (`tests/backtest/test_validation.py`):**
+  1. `reality_check_romano_wolf`: synthetic `(500, 10)` matrix where 9 columns are zero-mean noise and 1 column has strong positive drift yields `white_rc_p <= 0.05`, the signal column gets `rw_p <= 0.05`, and pure noise columns get `rw_p > 0.10`; all-noise matrix yields `white_rc_p > 0.10`; deterministic for fixed seed.
+  2. `plateau_stability`: grid > 64 combos raises `ValueError`; small 3-point grid on `regime_composite` (`{"rebalance_band": [0.15, 0.20, 0.25]}`) runs cleanly and returns valid `pct_profitable`, `sharpe_retention`, and `verdict`.
+  3. `unanchored_wfa`: running on `regime_composite` over `2018-04-01..2026-11-19` produces `n_windows >= 5`, finite `wfe`, `stitched_oos_cagr`, and `0.0 <= pct_positive_oos <= 1.0`.
+- **Done when:** All tests pass; CI green.
+- **Out of scope:** Re-optimizing parameters inside WFA windows (intentionally fixed-parameter rolling OOS stability to avoid parameter-mining bias).
+
+---
+
+### P4.0d Execution Realism & Multi-Asset Survivorship Hygiene
+
+- **Goal:** Add three reusable execution/data-realism primitives to `costs.py` and `engine.py` without changing any existing backtest's default numbers: (1) strict **trade-through limit fill** helper (`low < limit`, never touch), (2) optional **convex & directional slippage** parameters on `CostModel` (defaulting to `0.0` / `1.0` for 100% backward compatibility), and (3) a **point-in-time multi-asset universe coverage/survivorship audit** helper.
+- **Depends on:** `main` (or `P4.0b`).
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0d-execution-realism-hygiene`.
+- **Read budget:** Read ONLY `src/trader/backtest/costs.py` (113 lines) and `src/trader/backtest/engine.py` lines 148–265 (`run_weights`). Do NOT read the rest of `engine.py`.
+- **Files:**
+  - `src/trader/backtest/costs.py`
+  - `src/trader/backtest/engine.py`
+  - `tests/backtest/test_execution_realism.py` *(new)*
+- **Interfaces:**
+  1. `costs.CostModel`: add two optional defaulted fields (preserving positional compatibility):
+     ```python
+     @dataclass(frozen=True)
+     class CostModel:
+         maker_fee: float
+         taker_fee: float
+         slippage: float
+         quadratic_impact: float = 0.0      # Preston convex impact: beta * (notional_frac ** 2)
+         directional_slip_mult: float = 1.0 # Kaufman multiplier (>1 for momentum/chasing entries)
+
+         def trade_cost(self, traded_notional: float, equity: float) -> float:
+             """Total fee + linear + convex slippage in normalized equity units."""
+     ```
+     Formula: `frac = traded_notional / equity` if `equity > 0` else `0.0`; `linear = traded_notional * (self.taker_fee + self.slippage * self.directional_slip_mult)`; `convex = equity * self.quadratic_impact * (frac ** 2)`; return `linear + convex`. Notice when `quadratic_impact == 0.0` and `directional_slip_mult == 1.0`, `trade_cost(traded, e)` equals `traded * (taker_fee + slippage)` bit-for-bit!
+  2. `engine.limit_fill_price`:
+     ```python
+     def limit_fill_price(
+         side: Literal["BUY", "SELL"],
+         limit_price: float,
+         bar_open: float,
+         bar_high: float,
+         bar_low: float,
+         trade_through_bps: float = 1.0,
+     ) -> float | None:
+         """Strict trade-through limit fill (Narang/Davey).
+         - BUY: if bar_open <= limit_price -> fill at bar_open (favorable gap);
+                elif bar_low < limit_price * (1 - trade_through_bps / 10_000) -> fill at limit_price;
+                else -> None (touch-only does NOT fill).
+         - SELL: if bar_open >= limit_price -> fill at bar_open;
+                 elif bar_high > limit_price * (1 + trade_through_bps / 10_000) -> fill at limit_price;
+                 else -> None.
+         """
+     ```
+  3. `engine.audit_universe_coverage`:
+     ```python
+     def audit_universe_coverage(
+         closes: pd.DataFrame,
+         start: str | None = None,
+         end: str | None = None,
+     ) -> dict[str, dict[str, Any]]:
+         """Per-symbol listing & missing-bar survivorship audit over [start:end].
+         Returns per symbol:
+           {
+             "first_valid": str | None,
+             "last_valid": str | None,
+             "total_bars": int,
+             "missing_bars": int,
+             "pre_listing_bars": int,
+             "internal_gap_bars": int,
+             "partial_history": bool,  # True if first_valid > window start
+           }
+         """
+     ```
+  4. In `engine.run_weights` (L192): replace `fee_paid = traded * fee_rate` with `fee_paid = cost.trade_cost(traded, e)` (exact same result under all existing `CostModel` instances!).
+- **Tests (`tests/backtest/test_execution_realism.py`):**
+  1. Backward compatibility: `CostModel(0.003, 0.004, 0.0001).trade_cost(0.5, 1.0) == pytest.approx(0.5 * 0.0041)`; adding `quadratic_impact=0.01` increases cost strictly quadratically (`trade_cost(1.0, 1.0) - linear == 4 * (trade_cost(0.5, 1.0) - linear)`); `directional_slip_mult=2.0` doubles slippage component without changing `taker_fee`.
+  2. `limit_fill_price`: BUY at `100.0` with `trade_through_bps=1.0` does **not** fill when `bar_low == 100.0` or `bar_low == 99.995` (touch-only rejected); fills at `100.0` when `bar_low == 99.98`; fills at `98.5` when `bar_open == 98.5`; symmetric assertions for SELL.
+  3. `audit_universe_coverage`: synthetic 2-asset frame where asset B starts 5 days late and has 2 internal NaNs reports `pre_listing_bars == 5`, `internal_gap_bars == 2`, `partial_history is True`, and asset A reports `partial_history is False`.
+  4. Verify all existing `tests/backtest/test_engine.py` tests stay green unchanged.
+- **Done when:** All tests pass; CI green.
+- **Out of scope:** Changing default `FEE_TIERS` or modifying existing strategy presets.
+
+---
+
+### P4.0e Pre-Backtest Stationarity & Half-Life Gate (Pure-NumPy ADF, Hurst, OU)
+
+- **Goal:** Add a zero-dependency stationarity pre-gate (`adf_test`, `hurst_exponent`, `ou_half_life`, `stationarity_screen`) so any future spread or relative-value hypothesis (`P4.8+`) must prove mean reversion (`ADF t <= -2.86`, `Hurst < 0.50`, practical OU half-life `2 <= HL <= 60` days) **before** spending a backtest trial (`N_trials`).
+- **Depends on:** `P4.0b`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0e-stationarity-pregate`.
+- **Read budget:** Read ONLY `src/trader/backtest/stats.py` (to reuse style/helpers) and `src/trader/backtest/__main__.py` (215 lines). Do NOT read `service.py`.
+- **Files:**
+  - `src/trader/backtest/stationarity.py` *(new)*
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_stationarity.py` *(new)*
+- **Interfaces (`src/trader/backtest/stationarity.py`):**
+
+  ```python
+  ADF_CRIT_1PCT: float = -3.43
+  ADF_CRIT_5PCT: float = -2.86
+  ADF_CRIT_10PCT: float = -2.57
+
+  def adf_test(series: Sequence[float] | np.ndarray, lags: int = 1) -> dict[str, float | bool]: ...
+  def hurst_exponent(series: Sequence[float] | np.ndarray, max_lag: int = 20) -> float: ...
+  def ou_half_life(series: Sequence[float] | np.ndarray) -> float: ...
+  def stationarity_screen(
+      series: pd.Series,
+      *,
+      name: str = "spread",
+      lags: int = 1,
+      max_lag: int = 20,
+      min_half_life: float = 2.0,
+      max_half_life: float = 60.0,
+  ) -> dict[str, Any]: ...
+  ```
+
+- **Exact Formulas & Steps:**
+  1. `adf_test(series, lags=1)`:
+     - Convert to 1D finite float array `y`. Require `len(y) >= max(20, lags + 10)` else return `{"adf_t": 0.0, "gamma": 0.0, "is_stationary_5pct": False, "n_obs": len(y)}`.
+     - Let `dy = np.diff(y)`. Regression rows `t = lags .. len(dy) - 1`:
+       target `Y = dy[lags:]`, design matrix `X = [1, y[lags:-1], dy[lags-1:-1], ..., dy[0:-lags]]` (when `lags == 0`, just `[1, y[:-1]]`).
+     - Solve OLS via `beta, _, _, _ = np.linalg.lstsq(X, Y, rcond=None)`.
+     - Residuals `e = Y - X @ beta`; `dof = len(Y) - X.shape[1]`; `s2 = float((e @ e) / dof)`; `cov = s2 * np.linalg.pinv(X.T @ X)`.
+     - `gamma = float(beta[1])`; `se_gamma = math.sqrt(max(float(cov[1, 1]), 1e-18))`; `adf_t = gamma / se_gamma`.
+     - `is_stationary_5pct = bool(adf_t <= ADF_CRIT_5PCT)`.
+  2. `hurst_exponent(series, max_lag=20)` (Chan's variance-scaling log-log slope):
+     - Filter finite `y`. Require `len(y) >= max_lag * 3` else return `0.5`.
+     - For `lag in range(2, max_lag + 1)`: `tau[lag] = float(np.std(y[lag:] - y[:-lag]))` (skip if `<= 1e-15`).
+     - OLS slope of `log(tau)` on `log(lags)` via `np.polyfit(np.log(valid_lags), np.log(valid_taus), 1)[0]`. Return `float(slope)` (note: random walk has `tau ~ sqrt(lag)` → slope `0.5`; mean-reverting `< 0.5`; trending `> 0.5`).
+  3. `ou_half_life(series)`:
+     - OLS of `dy = y[1:] - y[:-1]` on `[1, y[:-1]]`: `lam = beta[1]`.
+     - If `lam >= -1e-12`: return `float("inf")`; else `float(-math.log(2.0) / lam)`.
+  4. `stationarity_screen(series, ...)`:
+     - Computes `adf`, `hurst`, `half_life`, and verdict `"PASS"` iff `adf["is_stationary_5pct"] and hurst < 0.50 and min_half_life <= half_life <= max_half_life`, else `"FAIL"`.
+  5. CLI in `__main__.py`: add `--stationarity-check` (runs `stationarity_screen` on the log ETH/BTC spread from bundled `btc_eth_daily.csv` as a built-in diagnostic, or any `--csv` column pair `<col_a>,<col_b>`, printing compact JSON).
+- **Tests (`tests/backtest/test_stationarity.py`):**
+  1. Synthetic AR(1) / OU series (`y_t = 0.85 * y_{t-1} + eps_t`, `n=500`, `seed=42`, true half-life `≈ 4.27` days): `adf["is_stationary_5pct"] is True`, `hurst < 0.35`, `2.5 <= ou_half_life <= 7.0`, `stationarity_screen(...)["verdict"] == "PASS"`.
+  2. Synthetic random walk (`np.cumsum(eps)`, `n=500`, `seed=42`): `adf["is_stationary_5pct"] is False`, `hurst > 0.40`, `stationarity_screen(...)["verdict"] == "FAIL"`.
+  3. Monotonic trending series (`np.arange(300)`): `hurst > 0.80`, `ou_half_life == float("inf")`, verdict `"FAIL"`.
+- **Done when:** All tests pass; CI green.
+- **Out of scope:** Johansen multi-asset VECM or pairs execution engine (only add if a spread clears this gate in Phase 4.8).
+
+---
+
+### P4.0f Multi-Sleeve Portfolio Allocator, Half-Kelly & Davey Live Incubation Cone
+
+- **Goal:** Add `src/trader/backtest/portfolio.py` to evaluate multi-sleeve portfolios (e.g., `regime_composite + vol_vrp_condor + <new Phase 4 sleeve>`), computing Chan's **independent per-strategy Half-Kelly with worst-shock leverage cap**, Kýček/Cole's **pairwise correlation audit (`|corr| > 0.30` warning)**, combined OOS portfolio metrics, and Davey's **180-day Monte Carlo live incubation performance cone**.
+- **Depends on:** `P4.0b`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0f-portfolio-allocator-cone`.
+- **Read budget:** Read ONLY `src/trader/backtest/stats.py`, `src/trader/backtest/service.py` lines 1698–1838 (`_combine_core`), and `src/trader/backtest/__main__.py`.
+- **Files:**
+  - `src/trader/backtest/portfolio.py` *(new)*
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_portfolio.py` *(new)*
+- **Interfaces (`src/trader/backtest/portfolio.py`):**
+
+  ```python
+  def independent_half_kelly(
+      daily_returns: pd.Series,
+      *,
+      periods_per_year: float = 365.0,
+      max_weight: float = 1.0,
+      max_single_day_loss: float = 0.20,
+  ) -> dict[str, float]:
+      """Independent per-sleeve Half-Kelly capped by worst historical 1-day shock (Chan).
+      Returns: {"full_kelly": float, "half_kelly": float, "shock_cap": float, "recommended_weight": float}.
+      """
+
+  def live_incubation_cone(
+      daily_returns: pd.Series,
+      *,
+      horizon_days: int = 180,
+      n_sims: int = 2500,
+      seed: int = 42,
+  ) -> dict[str, Any]:
+      """Davey Monte Carlo performance cone (p05, p25, p50, p75, p95) at day checkpoints
+      [30, 60, 90, 120, 180] (clamped to horizon_days) plus 95th-pct cone MaxDD.
+      """
+
+  def evaluate_portfolio(
+      sleeve_equities: dict[str, pd.Series],
+      weights: dict[str, float] | None = None,
+      *,
+      corr_warn_threshold: float = 0.30,
+      seed: int = 42,
+  ) -> dict[str, Any]:
+      """Align sleeves on shared daily index, compute correlation matrix + high-corr warnings,
+      per-sleeve Half-Kelly, blended CAGR/Sharpe/Sortino/MaxDD/Calmar/DSR, and 180d incubation cone.
+      """
+  ```
+
+- **Exact Formulas & Steps:**
+  1. `independent_half_kelly`:
+     - Filter finite `r = daily_returns.dropna().to_numpy(dtype=float)`. If `len(r) < 30` or `np.var(r, ddof=1) <= 1e-15`, return all zeros.
+     - `mu_ann = float(np.mean(r) * periods_per_year)`; `var_ann = float(np.var(r, ddof=1) * periods_per_year)`.
+     - `full_kelly = max(0.0, mu_ann / var_ann)`; `half_kelly = 0.5 * full_kelly`.
+     - Worst 1-day drop: `worst_drop = abs(float(np.min(r)))`; `shock_cap = (max_single_day_loss / worst_drop)` if `worst_drop > 1e-12` else `max_weight`.
+     - `recommended_weight = min(max_weight, half_kelly, shock_cap)`.
+  2. `live_incubation_cone`:
+     - Bootstrap `(n_sims, horizon_days)` daily returns with replacement using `rng = np.random.default_rng(seed)`.
+     - Compound equity paths from `1.0`; at each checkpoint `d` in `[30, 60, 90, 120, 180]` where `d <= horizon_days`, record `{"day": d, "p05": ..., "p25": ..., "p50": ..., "p75": ..., "p95": ...}` as cumulative returns (`equity - 1.0`). Also report `"cone_dd95": float(np.quantile(max_dds, 0.05))`.
+  3. `evaluate_portfolio`:
+     - Align all sleeves onto the union of weekday/daily dates via `ffill` on their shared overlap `[max_start, min_end]`, compute daily simple returns.
+     - Default `weights`: equal weight across sleeves (`1 / N`) if omitted; validate `sum(weights.values()) > 0`.
+     - Pairwise Pearson correlation matrix `corr`; collect `high_corr_pairs` for every distinct pair `(a, b)` where `abs(corr[a][b]) > corr_warn_threshold`.
+     - Compute blended daily returns `r_port = sum(w_i * r_i)`, compound `eq_port = (1 + r_port).cumprod()`, compute `cagr`, `max_dd`, `calmar`, `sharpe`, `sortino`, `cvar_99`, `dsr` (with `n_trials=1` for portfolio summary), per-sleeve `kelly`, and `incubation_cone`.
+  4. CLI in `__main__.py`: add `--portfolio-sleeves` (comma-separated candidate preset names, e.g., `regime_composite,vol_vrp_condor`) and optional `--portfolio-weights` (comma-separated floats) calling `execute_backtest` per sleeve and printing compact Markdown + JSON from `evaluate_portfolio`.
+- **Tests (`tests/backtest/test_portfolio.py`):**
+  1. `independent_half_kelly`: positive-drift series returns `half_kelly == 0.5 * full_kelly`; injecting a single `-0.50` crash day caps `recommended_weight <= 0.20 / 0.50 == 0.40`; negative-drift series returns `0.0`.
+  2. `live_incubation_cone`: deterministic with `seed=42`; at every checkpoint `p05 <= p25 <= p50 <= p75 <= p95`; `cone_dd95 <= 0.0`.
+  3. `evaluate_portfolio`: two identical sleeves trigger `high_corr_pairs` warning (`corr ≈ 1.0`); two orthogonal sleeves (`|corr| < 0.10`) trigger zero warnings and exhibit lower MaxDD / higher Sharpe than single sleeves.
+- **Done when:** All tests pass; CI green.
+- **Out of scope:** Automated live capital allocation or editing live/shadow runners.
+
+---
+
+### P4.0g *(Optional — Devin Standard+)* Dashboard Backtest Lab UI for Forensics & FDR
+
+- **Goal:** Display the new `P4.0b` backend metrics (`DSR`, `G7_DSR`, `Sortino`, `CVaR-99`, `Top-5 Share`, `Davey MC DD95 / Ruin40 / Quit DD`, `Overfit Warnings`, and Factor Board `oos_q`) in the React Backtest Lab without breaking existing layouts.
+- **Depends on:** `P4.0b`.
+- **Execution model:** **Devin Standard (or higher)** — do NOT run on Lite.
+- **Branch:** `devin/p4.0g-backtest-ui-metrics`.
+- **Files:**
+  - `web/src/pages/Backtest.tsx`
+  - `web/src/__tests__/Backtest.test.tsx`
+  - *(Plus `web/src/api/` type file ONLY if `FactorScoreRow` / `BacktestResult` TS interfaces live there.)*
+- **Requirements:**
+  1. Add a compact **Forensics & Monte Carlo** summary card below the existing backtest metrics reading `compact_summary.dsr`, `compact_summary.monte_carlo`, `compact_summary.overfit_warnings`, and `G7_DSR` badge (gracefully hidden when absent on legacy responses).
+  2. Add the `oos_q` (FDR) column to the Factor Board table.
+  3. Add Vitest rendering tests for both populated and legacy/missing fields.
+- **Done when:** `npm test` / Vitest and `npm run build` pass in `web/`; CI green.
+- **Out of scope:** New charts or backend edits.
+
+---
+
+## 4. Clean Extension Seams Preserved for Phase 4.1+ Strategies
+
+Once `P4.0a`–`P4.0f` are merged, every future Phase 4 strategy spec plugs directly into the upgraded harness with zero refactoring:
+1. **`P4.1`–`P4.2` (`IBIT` Vol-Surface + Bipower Jump Ratio + FOMC/CPI/NFP Macro Veto → Defined-Risk Put Credit Spreads / Calendars):** add new factor functions to `FACTOR_SPECS` in `factors.py` (automatically scored with `oos_p`/`oos_q`), add preset(s) to `CANDIDATE_PRESETS` in `sleeves.py` (automatically gated by `G1`–`G7_DSR`, Davey MC, and `evaluate_portfolio`).
+2. **`P4.3`–`P4.4` (Futures Term-Structure Basis & Roll-Yield Carry on Coinbase CFM Nano):** add basis factors to `factors.py` → gated carry sleeve using `CostModel.trade_cost` + `limit_fill_price`.
+3. **`P4.5`–`P4.6` (On-Chain NVT/Metcalfe/Miner Stress + Publication-Lagged FRED Liquidity & CUSUM Regime Overlay):** screen on `factors.py` at `--horizons 10,20,30,60` → test overlay via `unanchored_wfa` + `plateau_stability` + ablation against `regime_composite`.
+4. **`P4.7` (Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** log structured JSON briefs & score forward IC on `factors.py` before ever granting veto power.
+5. **`P4.8` (Extreme-Day `BITX`/`BITU` Rebalancing & Cross-Asset Spreads):** run `stationarity_screen` (`P4.0e`) before spending any `N_trials`.

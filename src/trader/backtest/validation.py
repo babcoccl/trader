@@ -191,7 +191,9 @@ def unanchored_wfa(
         raise ValueError("backtest produced no timeseries data")
     idx = pd.to_datetime([p.timestamp for p in points])
     equity = pd.Series([float(p.equity) for p in points], index=idx).sort_index()
-    equity = equity[~equity.index.duplicated(keep="first")]
+    # Intraday strategies emit several bars per date: keep the last bar of
+    # each day so window math uses end-of-day equity marks.
+    equity = equity[~equity.index.duplicated(keep="last")]
     n = len(equity)
 
     def _cagr(seg: pd.Series) -> float:

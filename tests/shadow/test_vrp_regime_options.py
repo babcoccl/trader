@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from trader.core.clock import FrozenClock
@@ -217,6 +217,9 @@ def test_no_quit_breach_when_drawdown_shallow(monkeypatch: pytest.MonkeyPatch) -
 
 
 def _seed_vol_index(session: Session, today: datetime) -> None:
+    # conftest's ALL_TABLES cleanup does not cover vol_index; clear leftovers
+    # from earlier runs so the seeding is idempotent.
+    session.execute(delete(VolIndex))
     for i in range(61):
         day = today - timedelta(days=61 - i)
         close = 0.40 if i < 60 else 0.65

@@ -755,7 +755,8 @@ def fetch_yahoo_close(symbol: str) -> dict[str, float]:
         f"{encoded}?range=10y&interval=1d"
     )
     payload = _get(url)
-    result = payload["result"][0]
+    chart = payload.get("chart", payload)
+    result = chart["result"][0]
     timestamps = result["timestamp"]
     closes = result["indicators"]["quote"][0]["close"]
     pairs = sorted(

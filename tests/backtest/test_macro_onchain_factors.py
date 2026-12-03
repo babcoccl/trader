@@ -161,14 +161,17 @@ def test_fetch_blockchain_chart_mocked_http(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_fetch_yahoo_close_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {
-        "result": [
-            {
-                "timestamp": [1704067200, 1704153600, 1704240000, 1704096000],
-                "indicators": {
-                    "quote": [{"close": [20.0, 21.0, 22.0, 21.5]}],
-                },
-            }
-        ]
+        "chart": {
+            "result": [
+                {
+                    "timestamp": [1704067200, 1704153600, 1704240000, 1704096000],
+                    "indicators": {
+                        "quote": [{"close": [20.0, 21.0, 22.0, 21.5]}],
+                    },
+                }
+            ],
+            "error": None,
+        }
     }
     urls: list[str] = []
 
@@ -181,7 +184,7 @@ def test_fetch_yahoo_close_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "%5EVIX" in urls[0]
     assert out == {"2024-01-01": 21.5, "2024-01-02": 21.0, "2024-01-03": 22.0}
 
-    payload["result"][0]["indicators"]["quote"][0]["close"][3] = None
+    payload["chart"]["result"][0]["indicators"]["quote"][0]["close"][3] = None
     out = fbd.fetch_yahoo_close("^VIX")
     assert out == {"2024-01-01": 20.0, "2024-01-02": 21.0, "2024-01-03": 22.0}
 

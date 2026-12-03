@@ -65,17 +65,29 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
   └──► P4.0f (Multi-sleeve allocator: Half-Kelly + worst-shock cap, corr audit, Davey 180d live cone)
   │
   └──► [Optional] P4.0g (React UI: display DSR/MC/quit-point/oos_q — run on Devin Standard+)
+  │
+  ▼
+P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy psycopg in conftest)
+  │
+  ├──► P4.1 (Tier 1 Factor Board: Bipower Jump-Vol, RVS, IBIT OPRA Skew/Slope & Macro-Event Veto)
+  │      └──► P4.2 [GATED on P4.1 Factor Board OOS IC & oos_q <= 0.10]
+  │
+  └──► P4.3 (Tier 2 Futures Basis Fetcher [Deribit public] + Basis/Roll-Yield Factor Board)
+         └──► P4.4 [GATED on P4.3 Factor Board OOS IC & oos_q <= 0.10]
 ```
 
-| Spec | Branch Slug | Target Model | ~Scope | Depends On |
-|---|---|---|---|---|
-| `P4.0a` | `devin/p4.0a-backtest-stats-math` | Devin Lite | ~160 LOC + tests (2 new files) | `main` |
-| `P4.0b` | `devin/p4.0b-wire-dsr-mc-fdr` | Devin Lite | ~150 LOC + tests | `P4.0a` |
-| `P4.0c` | `devin/p4.0c-sweep-rw-wfa-plateau` | Devin Lite | ~190 LOC + tests | `P4.0b` |
-| `P4.0d` | `devin/p4.0d-execution-realism-hygiene` | Devin Lite | ~150 LOC + tests | `main` (or `P4.0b`) |
-| `P4.0e` | `devin/p4.0e-stationarity-pregate` | Devin Lite | ~140 LOC + tests | `P4.0b` |
-| `P4.0f` | `devin/p4.0f-portfolio-allocator-cone` | Devin Lite | ~170 LOC + tests | `P4.0b` |
-| `P4.0g` *(opt)* | `devin/p4.0g-backtest-ui-metrics` | **Devin Standard+** | ~140 LOC TSX + Vitest | `P4.0b` |
+| Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
+|---|---|---|---|---|---|
+| `P4.0a` | `devin/p4.0a-backtest-stats-math` | Devin Lite | ~160 LOC + tests (2 new files) | `main` | Merged (#102) |
+| `P4.0b` | `devin/p4.0b-wire-dsr-mc-fdr` | Devin Lite | ~150 LOC + tests | `P4.0a` | Merged (#103) |
+| `P4.0c` | `devin/p4.0c-sweep-rw-wfa-plateau` | Devin Lite | ~190 LOC + tests | `P4.0b` | Merged |
+| `P4.0d` | `devin/p4.0d-execution-realism-hygiene` | Devin Lite | ~150 LOC + tests | `P4.0b` | Merged (#106) |
+| `P4.0e` | `devin/p4.0e-stationarity-pregate` | Devin Lite | ~140 LOC + tests | `P4.0b` | Merged (#107) |
+| `P4.0f` | `devin/p4.0f-portfolio-allocator-cone` | Devin Lite | ~170 LOC + tests | `P4.0b` | Merged (#109) |
+| `P4.0g` | `devin/p4.0g-backtest-ui-metrics` | **Devin Standard+** | ~140 LOC TSX + Vitest | `P4.0b` | Merged (#111) |
+| `P4.0h` | `devin/p4.0h-validation-polish` | Devin Lite | ~35 LOC + tests | `P4.0f` | Next |
+| `P4.1` | `devin/p4.1-vol-jump-surface-factors` | Devin Lite | ~190 LOC + tests | `P4.0b` | Next |
+| `P4.3` | `devin/p4.3-futures-basis-factors` | Devin Lite | ~180 LOC + tests | `P4.0b` | Next |
 
 *(After `P4.0b` merges, `P4.0c`, `P4.0d`, `P4.0e`, and `P4.0f` touch mostly disjoint modules and can be executed sequentially or carefully rebased in order `c → d → e → f`.)*
 
@@ -567,11 +579,178 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
 
 ---
 
-## 4. Clean Extension Seams Preserved for Phase 4.1+ Strategies
+### P4.0h Validation Polish: WFA Weekday Annualization, Day-1 DD Anchor & Lazy `psycopg`
 
-Once `P4.0a`–`P4.0f` are merged, every future Phase 4 strategy spec plugs directly into the upgraded harness with zero refactoring:
-1. **`P4.1`–`P4.2` (`IBIT` Vol-Surface + Bipower Jump Ratio + FOMC/CPI/NFP Macro Veto → Defined-Risk Put Credit Spreads / Calendars):** add new factor functions to `FACTOR_SPECS` in `factors.py` (automatically scored with `oos_p`/`oos_q`), add preset(s) to `CANDIDATE_PRESETS` in `sleeves.py` (automatically gated by `G1`–`G7_DSR`, Davey MC, and `evaluate_portfolio`).
-2. **`P4.3`–`P4.4` (Futures Term-Structure Basis & Roll-Yield Carry on Coinbase CFM Nano):** add basis factors to `factors.py` → gated carry sleeve using `CostModel.trade_cost` + `limit_fill_price`.
-3. **`P4.5`–`P4.6` (On-Chain NVT/Metcalfe/Miner Stress + Publication-Lagged FRED Liquidity & CUSUM Regime Overlay):** screen on `factors.py` at `--horizons 10,20,30,60` → test overlay via `unanchored_wfa` + `plateau_stability` + ablation against `regime_composite`.
-4. **`P4.7` (Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** log structured JSON briefs & score forward IC on `factors.py` before ever granting veto power.
-5. **`P4.8` (Extreme-Day `BITX`/`BITU` Rebalancing & Cross-Asset Spreads):** run `stationarity_screen` (`P4.0e`) before spending any `N_trials`.
+- **Goal:** Fix three minor edge cases found in the Phase 4.0 review: (1) annualize `unanchored_wfa`'s `stitched_oos_cagr` by actual calendar days spanned across OOS windows (so weekday-only options curves aren't over-annualized by `365/260`), (2) prepend `1.0` to the equity curve in `portfolio._series_metrics` so a day-1 loss counts toward `max_dd`, and (3) lazy-import `psycopg` inside `tests/conftest.py` so backtest unit tests run in lightweight environments without `psycopg`.
+- **Depends on:** `P4.0f`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.0h-validation-polish`.
+- **Read budget:** Read ONLY `src/trader/backtest/validation.py` lines 208–268, `src/trader/backtest/portfolio.py` lines 120–152, and `tests/conftest.py` (67 lines).
+- **Files:**
+  - `src/trader/backtest/validation.py`
+  - `src/trader/backtest/portfolio.py`
+  - `tests/conftest.py`
+  - `tests/backtest/test_validation.py`
+  - `tests/backtest/test_portfolio.py`
+- **Steps:**
+  1. In `validation.py` (`unanchored_wfa`, ~L208–L255):
+     - Track `oos_calendar_days: list[int] = []`. For each window, append `max(1, (oos_seg.index[-1] - oos_anchored.index[0]).days)` (the exact elapsed calendar days covered by `oos_anchored.pct_change().dropna()`, which is `oos_days` on 365-day daily spot and `~oos_days * 7/5` on weekday-only options).
+     - Set `total_days = float(sum(oos_calendar_days))` (falling back to `float(len(stitched))` only if `total_days <= 0`) when computing `stitched_oos_cagr = float(growth_path.iloc[-1] ** (365.0 / total_days) - 1.0)`.
+     - Also prepend `1.0` to `growth_path` (`path = pd.concat([pd.Series([1.0]), growth_path], ignore_index=True)`) before computing `stitched_oos_max_dd`.
+  2. In `portfolio.py` (`_series_metrics`, ~L123–L136):
+     - Compute `eq_with_start = pd.concat([pd.Series([1.0]), eq], ignore_index=True)` and `max_dd = float((eq_with_start / eq_with_start.cummax() - 1.0).min()) if n else 0.0`.
+  3. In `tests/conftest.py`:
+     - Remove top-level `from psycopg import connect, sql` (L11) and move it inside `_use_worker_database` right after the `if not workerinput or not raw_url: return` early exit. (Keep `check_test_database_url` and `_worker_database_name` working identically; verify `tests/core/test_db_guard.py` still passes.)
+- **Tests:**
+  1. In `tests/backtest/test_validation.py`: add a weekday-only (`freq="B"`) synthetic equity curve growing at constant 10% annualized calendar rate; assert `unanchored_wfa` returns `stitched_oos_cagr == pytest.approx(0.10, abs=0.015)` (not `~0.14` from `365/260` bar-count inflation).
+  2. In `tests/backtest/test_portfolio.py`: add a 3-day return series `[-0.10, +0.02, +0.02]` and assert `_series_metrics` reports `max_dd == pytest.approx(-0.10, abs=1e-6)` (previously missed day-1 drop).
+  3. Verify `tests/core/test_db_guard.py` and all existing backtest tests pass.
+- **Done when:** All tests pass; CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
+- **Out of scope:** Changing WFA window slicing semantics or live modules.
+
+---
+
+### P4.1 Tier 1 Factor Board: Bipower Jump-Vol, RVS, `IBIT` OPRA Skew/Slope & Macro-Event Veto
+
+- **Goal:** Add five strictly causal, non-OHLC-indicator volatility/surface/macro factors to the Factor Board so we can screen them on `--target vrp` and `--target return` under BH-FDR (`oos_q <= 0.10`) **before** writing any `P4.2` options strategy code:
+  1. `bv_jump_ratio` (*Preston*): 1h Barndorff-Nielsen & Shephard realized variance vs. Bipower Variation jump share (`max(0, RV - BV) / RV`) from bundled `btc_eth_intraday_1h.csv`.
+  2. `rvs_20d` (*Leahy*): Range Volatility Spike (`true_range / rolling_mean(true_range, 20)`) from bundled `multi_asset_daily.csv`.
+  3. `ibit_rr25`: real OPRA `IBIT` 25Δ put-call IV skew (`iv_put25 - iv_call25`, `5..14` DTE) from optional local `ibit_options_eod.csv` (`oos_only=True`, BTC-only, `missing` when absent on CI).
+  4. `ibit_iv_slope`: real OPRA `IBIT` front-vs-back ATM IV slope (`front_atm_iv - back_atm_iv`, `5..14` vs `21..45` DTE; positive = inverted term structure, `oos_only=True`, BTC-only).
+  5. `macro_event_window` (*Cole*): scheduled FOMC/CPI/NFP event-window flag (`causal=True`, reads optional `macro_events.csv`, `missing` when absent).
+- **Depends on:** `P4.0b`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.1-vol-jump-surface-factors`.
+- **Read budget:**
+  - Read ONLY `src/trader/backtest/factors.py` lines 120–345 and 443–595.
+  - Read ONLY `src/trader/backtest/service.py` lines 285–370 (`DATA_DIR`, loaders, `data_availability`).
+  - Read ONLY `src/trader/backtest/__main__.py` lines 60–145 (`--factor-board` CLI).
+  - Do NOT read full `service.py` or `engine.py`.
+- **Files:**
+  - `src/trader/backtest/surface_factors.py` *(new — keeps `factors.py` small and cleanly testable)*
+  - `src/trader/backtest/service.py`
+  - `src/trader/backtest/factors.py`
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_surface_factors.py` *(new)*
+- **Interfaces:**
+  1. `src/trader/backtest/surface_factors.py`:
+     ```python
+     def daily_bipower_jump_ratio(bars: pd.DataFrame, window: int = 3) -> pd.Series: ...
+     def daily_range_vol_spike(
+         highs: pd.Series, lows: pd.Series, closes: pd.Series, window: int = 20
+     ) -> pd.Series: ...
+     def ibit_surface_metrics(chain: pd.DataFrame) -> pd.DataFrame: ...
+     def macro_event_flag(
+         dates: pd.DatetimeIndex,
+         events: pd.DataFrame,
+         pre_days: int = 0,
+         post_days: int = 0,
+     ) -> pd.Series: ...
+     ```
+  2. `service.py`:
+     - Add path constants `IBIT_OPTIONS_CSV = DATA_DIR / "ibit_options_eod.csv"` and `MACRO_EVENTS_CSV = DATA_DIR / "macro_events.csv"`.
+     - Add `load_ibit_options(path: Path = IBIT_OPTIONS_CSV) -> pd.DataFrame | None` (reads `date,expiry,side,strike,bid,ask,delta,iv,spot` with `parse_dates=["date", "expiry"]`; returns `None` if file absent).
+     - Add `load_macro_events(path: Path = MACRO_EVENTS_CSV) -> pd.DataFrame | None` (reads `date,event_type` with `parse_dates=["date"]`; returns `None` if file absent).
+  3. `factors.py` (`FACTOR_SPECS` additions):
+     - `"bv_jump_ratio"`: `category="intraday"`, `params={"window": 3}`, `bounds={"window": [1, 14]}`.
+     - `"rvs_20d"`: `category="ohlc"`, `params={"window": 20}`, `bounds={"window": [5, 60]}`.
+     - `"ibit_rr25"`: `category="options_surface"`, `surface_col="ibit_rr25"`, `btc_only=True`, `oos_only=True`, `params={}`, `bounds={}`.
+     - `"ibit_iv_slope"`: `category="options_surface"`, `surface_col="ibit_iv_slope"`, `btc_only=True`, `oos_only=True`, `params={}`, `bounds={}`.
+     - `"macro_event_window"`: `category="macro_events"`, `causal=True`, `params={"pre_days": 0, "post_days": 0}`, `bounds={"pre_days": [0, 2], "post_days": [0, 2]}`.
+  4. `__main__.py`: add optional `--ibit-options-csv` and `--macro-events-csv` overrides wired to `service.IBIT_OPTIONS_CSV` and `service.MACRO_EVENTS_CSV` in the `--factor-board` branch.
+- **Exact Formulas & Steps:**
+  1. `daily_bipower_jump_ratio(bars, window=3)`:
+     - Input `bars` has `close` column and `DatetimeIndex` (1h UTC bars). Compute hourly log returns `r = np.log(bars["close"].astype(float) / bars["close"].astype(float).shift(1))`.
+     - Group finite `r` by UTC calendar day (`r.index.normalize()`). For each day with `m >= 12` hourly returns:
+       - `rv = float(np.sum(vals ** 2))`
+       - `bv = float((math.pi / 2.0) * (m / (m - 1)) * np.sum(np.abs(vals[1:]) * np.abs(vals[:-1])))`
+       - `jr = max(0.0, rv - bv) / rv` if `rv > 1e-12` else `0.0`.
+     - Days with `< 12` returns are omitted (`NaN` after reindex). Return `daily_jr.sort_index().rolling(window, min_periods=1).mean()`. (Runner applies `.shift(1)` for strict causality.)
+  2. `daily_range_vol_spike(highs, lows, closes, window=20)`:
+     - `prev = closes.shift(1)`
+     - `tr = pd.concat([(highs - lows).abs(), (highs - prev).abs(), (lows - prev).abs()], axis=1).max(axis=1)`
+     - `denom = tr.rolling(window, min_periods=window).mean()`
+     - Return `tr / denom.replace(0.0, np.nan)`. (Runner applies `.shift(1)`.)
+  3. `ibit_surface_metrics(chain)`:
+     - Filter valid quotes: `bid > 0`, `ask >= bid`, `0.05 <= iv <= 5.0`, `delta` finite. Compute `dte = (expiry - date).dt.days`.
+     - For each unique `date` (sorted ascending):
+       - **`ibit_rr25`**: pick nearest expiry with `5 <= dte <= 14` (fallback `3 <= dte <= 21`). Select put (`side == "put"` and `-0.40 <= delta <= -0.10`) minimizing `abs(delta + 0.25)` and call (`side == "call"` and `0.10 <= delta <= 0.40`) minimizing `abs(delta - 0.25)`. If both exist: `iv_put - iv_call`, else `NaN`.
+       - **`ibit_iv_slope`**: front expiry = nearest `5 <= dte <= 14`; back expiry = nearest `21 <= dte <= 45`. For an expiry, ATM IV = mean IV of the call closest to `delta == 0.50` (`0.35 <= delta <= 0.65`) and put closest to `delta == -0.50` (`-0.65 <= delta <= -0.35`) (use whichever side is present if one missing). If both front and back ATM IVs exist: `front_atm_iv - back_atm_iv`, else `NaN`.
+     - Return `DataFrame` indexed by `pd.DatetimeIndex` (`date`) with columns `["ibit_rr25", "ibit_iv_slope"]`.
+  4. `macro_event_flag(dates, events, pre_days=0, post_days=0)`:
+     - Normalize `event_days = pd.DatetimeIndex(events["date"]).normalize().unique()`.
+     - Build expanded set `{d + pd.Timedelta(days=offset) for d in event_days for offset in range(-pre_days, post_days + 1)}`.
+     - Return `pd.Series([1.0 if d in expanded else 0.0 for d in dates.normalize()], index=dates, dtype=float)`.
+  5. Wiring in `factors.py`:
+     - In `compute_asset_factors` and `run_board`: load `intraday = service.load_intraday(service.INTRADAY_CSV)`, daily OHLC from `service._load_fixture_ohlc(str(service.FIXTURE))` (guarded if fixture missing), `ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)`, and `macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)`.
+     - For `btc_only` factors (`ibit_rr25`, `ibit_iv_slope`): when `asset != "BTC"` or `ibit_chain is None`, emit all-NaN series with `data_status="missing"`.
+     - Never commit `ibit_options_eod.csv` or any vendor CSV.
+- **Tests (`tests/backtest/test_surface_factors.py`):**
+  1. `daily_bipower_jump_ratio`: smooth constant-step hourly returns give `jump_ratio ≈ 0.0` (`< 0.05`); injecting one large 10% single-hour jump into an otherwise quiet day pushes `jump_ratio > 0.50`; days with `< 12` bars are omitted.
+  2. `daily_range_vol_spike`: constant 1-dollar daily range for 25 days followed by a 3-dollar range day yields `rvs == pytest.approx(3.0)` on that day (after `window=20` warmup).
+  3. `ibit_surface_metrics`: synthetic 2-expiry option chain (`7` DTE and `30` DTE) with known 25Δ put IV `0.70`, 25Δ call IV `0.55`, front ATM IV `0.65`, back ATM IV `0.50` produces `ibit_rr25 == pytest.approx(0.15)` and `ibit_iv_slope == pytest.approx(0.15)`; invalid quotes (`bid <= 0`, `iv > 5.0`) are ignored.
+  4. `macro_event_flag`: single event on `2024-06-12` with `pre_days=1, post_days=0` flags `2024-06-11` and `2024-06-12` as `1.0` and all other dates as `0.0`.
+  5. `factors.run_board` integration: with missing `ibit_options_eod.csv` and `macro_events.csv` (monkeypatched to nonexistent paths in `tmp_path`), `ibit_rr25`, `ibit_iv_slope`, and `macro_event_window` emit `data_status == "missing"` without crashing, while `bv_jump_ratio` and `rvs_20d` score with `data_status == "ok"` and valid `oos_p`/`oos_q`. With synthetic CSVs in `tmp_path`, `ibit_rr25`/`ibit_iv_slope` score on BTC and stay `missing` on ETH.
+- **Done when:** All tests pass offline; CI green.
+- **Out of scope:** Writing `P4.2` options strategies (conditional on inspecting `P4.1` Factor Board OOS results first) or committing vendor CSVs.
+
+---
+
+### P4.3 Tier 2 Futures Term-Structure Basis Fetcher & Factor Board
+
+- **Goal:** Build a zero-API-key, US-accessible dated-futures basis fetcher (`scripts/fetch_backtest_data.py --basis`) using Deribit's public historical futures endpoints (verified accessible from US with 96+ monthly/quarterly contracts back to 2017) and add four strictly causal basis/roll-yield factors (`basis_ann_30d`, `basis_term_slope`, `basis_mom_14d`, `basis_minus_funding`) to the Factor Board so we can test Chan/Preston's term-structure edge before writing any `P4.4` cash-and-carry engine.
+- **Depends on:** `P4.0b`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.3-futures-basis-factors`.
+- **Read budget:**
+  - Read ONLY `scripts/fetch_backtest_data.py` lines 80–125 (`main`) and 265–325 (`fetch_dvol` pattern).
+  - Read ONLY `src/trader/backtest/service.py` lines 285–370 (`DATA_DIR`, loaders, `data_availability`).
+  - Read ONLY `src/trader/backtest/factors.py` lines 180–255, 290–345, and 460–530.
+  - Read ONLY `src/trader/backtest/__main__.py` lines 60–115.
+- **Files:**
+  - `scripts/fetch_backtest_data.py`
+  - `src/trader/backtest/service.py`
+  - `src/trader/backtest/factors.py`
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_basis_factors.py` *(new)*
+- **Interfaces & Data Schema:**
+  1. CSV output (`src/trader/backtest/data/futures_basis_daily.csv`, NOT required to exist on CI — fetcher generates it locally):
+     Columns: `date,BTC-USD_front_basis_ann,BTC-USD_back_basis_ann,BTC-USD_front_dte,BTC-USD_back_dte,ETH-USD_front_basis_ann,ETH-USD_back_basis_ann,ETH-USD_front_dte,ETH-USD_back_dte`
+  2. `scripts/fetch_backtest_data.py`:
+     - Endpoints (zero API key, US-accessible):
+       - Expired instruments: `https://history.deribit.com/api/v2/public/get_instruments?currency={cur}&kind=future&expired=true`
+       - Active instruments: `https://www.deribit.com/api/v2/public/get_instruments?currency={cur}&kind=future&expired=false`
+       - Daily closes: `https://www.deribit.com/api/v2/public/get_tradingview_chart_data?instrument_name={name}&start_timestamp={start_ms}&end_timestamp={end_ms}&resolution=1D` (`result["ticks"]` ms, `result["close"]`).
+     - Pure helper `compute_daily_term_basis(spot_closes: dict[str, float], contracts: list[dict[str, Any]], contract_closes: dict[str, dict[str, float]]) -> dict[str, tuple[float | None, float | None, int | None, int | None]]`:
+       - Filter contracts with `settlement_period == "month"` and `quote_currency == "USD"`.
+       - For each UTC day `d` present in `spot_closes` (with `spot > 0`):
+         - Compute `dte = (expiry_date - d).days` for every contract having a close `F > 0` on day `d`.
+         - **Front contract:** eligible `15 <= dte <= 60`, pick the one minimizing `abs(dte - 30)`; `front_basis_ann = (F / spot - 1.0) * (365.0 / dte)`.
+         - **Back contract:** eligible `61 <= dte <= 180`, pick the one minimizing `abs(dte - 90)`; `back_basis_ann = (F / spot - 1.0) * (365.0 / dte)`.
+     - Add `--basis` CLI flag to `fetch_backtest_data.py` calling `write_basis()`.
+  3. `service.py`:
+     - Add `BASIS_CSV = DATA_DIR / "futures_basis_daily.csv"` and `load_basis(path: Path = BASIS_CSV) -> pd.DataFrame | None` (reads with `parse_dates=["date"]`, `.set_index("date")`; returns `None` if absent).
+     - Add `("basis", BASIS_CSV)` to `data_availability()`.
+  4. `factors.py` (`FACTOR_SPECS` additions, all `category="basis"`, shifted by 1 by runner for strict causality):
+     - `"basis_ann_30d"`: `params={"window": 3}`, `bounds={"window": [1, 14]}` → rolling mean of `{A}-USD_front_basis_ann`.
+     - `"basis_term_slope"`: `params={}`, `bounds={}` → `{A}-USD_back_basis_ann - {A}-USD_front_basis_ann` (positive = steep contango, negative = front inversion).
+     - `"basis_mom_14d"`: `params={"window": 14}`, `bounds={"window": [3, 60]}` → `front_basis_ann - front_basis_ann.shift(window)`.
+     - `"basis_minus_funding"`: `params={"funding_window": 7}`, `bounds={"funding_window": [1, 30]}` → `front_basis_ann - (funding.rolling(funding_window, min_periods=1).mean() * 3.0 * 365.0)` (annualized front basis minus annualized 8h perp funding; returns all-NaN if `funding` is missing).
+  5. `__main__.py`: add `--basis-csv` flag wired to `service.BASIS_CSV` in the `--factor-board` branch.
+- **Tests (`tests/backtest/test_basis_factors.py`):**
+  1. `compute_daily_term_basis` exact math: spot `100.0`, front contract expiring in 30 days at `101.0` → `front_basis_ann == pytest.approx(0.01 * 365 / 30)` and `front_dte == 30`; back contract expiring in 90 days at `104.0` → `back_basis_ann == pytest.approx(0.04 * 365 / 90)` and `back_dte == 90`; contracts with `dte < 15` or `dte > 180` are ignored.
+  2. Mocked HTTP test for `fetch_basis` verifying `history.deribit.com` + `www.deribit.com` JSON parsing without making network calls.
+  3. `factors.run_board` with missing `futures_basis_daily.csv` emits `data_status == "missing"` cleanly for all 4 basis factors; with a synthetic 120-day `futures_basis_daily.csv` in `tmp_path`, all 4 basis factors score cleanly with `data_status == "ok"`, strict 1-day lag (zero lookahead verified by perturbing day `D` basis and asserting day `D` factor value is unchanged), and valid `oos_p`/`oos_q`.
+- **Done when:** All tests pass offline; CI green.
+- **Out of scope:** Writing `P4.4` cash-and-carry strategy (conditional on inspecting `P4.3` Factor Board OOS results first) or calling live network APIs during `pytest`.
+
+---
+
+## 4. Clean Extension Seams & Gated Phase 4.2+ Roadmap
+
+Strategy engines are **intentionally drafted only after** their Factor Board screen (`P4.1`, `P4.3`, `P4.5`) clears OOS IC, sign stability, and BH-FDR (`oos_q <= 0.10`):
+1. **`P4.2` *(Gated on `P4.1`)* — Defined-Risk `IBIT` Put Credit Spreads / Calendars + Jump/Macro Veto Ablation:** plugs into `options_engine.py` / `sleeves.py`, reconciled against real OPRA quotes and gated by `G1`–`G7_DSR`, Davey MC, `plateau_stability`, `unanchored_wfa`, and `evaluate_portfolio`.
+2. **`P4.4` *(Gated on `P4.3`)* — Gated Futures Basis Cash-and-Carry (Coinbase CFM Nano — No PDT, Sec. 1256):** uses `CostModel.trade_cost` + `limit_fill_price` + explicit contract rolls, must beat 4% T-bill cash hurdle net of fees.
+3. **`P4.5`–`P4.6` (Tier 3: On-Chain NVT/Metcalfe/Miner Stress + Release-Lagged FRED Liquidity & CUSUM Regime Overlay):** screened at `--horizons 10,20,30,60`, strictly ablated against `regime_composite`.
+4. **`P4.7` (Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** logs 7-field JSON briefs & scores forward IC on `factors.py` before ever granting veto power.
+5. **`P4.8` (Extreme-Day `BITX`/`BITU` Rebalancing & Cross-Asset Spreads):** pre-gated by `stationarity_screen` (`P4.0e`) before spending any `N_trials`.

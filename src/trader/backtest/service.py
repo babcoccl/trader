@@ -290,6 +290,8 @@ INTRADAY_CSV = DATA_DIR / "btc_eth_intraday_1h.csv"
 ALT_INTRADAY_CSV = DATA_DIR / "cfm_alt_intraday_1h.csv"
 FACTORS_CSV = DATA_DIR / "factors_daily.csv"
 VOL_INDEX_CSV = DATA_DIR / "vol_index_daily.csv"
+IBIT_OPTIONS_CSV = DATA_DIR / "ibit_options_eod.csv"
+MACRO_EVENTS_CSV = DATA_DIR / "macro_events.csv"
 
 
 def load_funding(path: Path = FUNDING_CSV) -> pd.DataFrame | None:
@@ -318,6 +320,22 @@ def load_vol_index(path: Path = VOL_INDEX_CSV) -> pd.DataFrame | None:
     if not path.exists():
         return None
     return pd.read_csv(path, parse_dates=["date"]).set_index("date")
+
+
+def load_ibit_options(path: Path = IBIT_OPTIONS_CSV) -> pd.DataFrame | None:
+    """OPRA IBIT option chain, columns ``date,expiry,side,strike,bid,ask,
+    delta,iv,spot``. Local vendor CSV only, never committed; None if absent.
+    """
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["date", "expiry"])
+
+
+def load_macro_events(path: Path = MACRO_EVENTS_CSV) -> pd.DataFrame | None:
+    """Scheduled macro events, columns ``date,event_type``. None if absent."""
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["date"])
 
 
 def _read_intraday_csv(csv_path: Path) -> dict[str, pd.DataFrame]:

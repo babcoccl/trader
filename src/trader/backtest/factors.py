@@ -19,6 +19,12 @@ import pandas as pd
 
 from trader.backtest import service
 from trader.backtest import stats as bt_stats
+from trader.backtest.surface_factors import (
+    daily_bipower_jump_ratio,
+    daily_range_vol_spike,
+    ibit_surface_metrics,
+    macro_event_flag,
+)
 from trader.strategy import regime
 from trader.strategy.sleeves import rules_on
 
@@ -240,6 +246,38 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
         "bounds": {"rv_window": [7, 60]},
         "fn": _dvol_rv_spread,
     },
+    "bv_jump_ratio": {
+        "category": "intraday",
+        "params": {"window": 3},
+        "bounds": {"window": [1, 14]},
+    },
+    "rvs_20d": {
+        "category": "ohlc",
+        "params": {"window": 20},
+        "bounds": {"window": [5, 60]},
+    },
+    "ibit_rr25": {
+        "category": "options_surface",
+        "surface_col": "ibit_rr25",
+        "btc_only": True,
+        "oos_only": True,  # IBIT options launched late 2024: OOS-only by design
+        "params": {},
+        "bounds": {},
+    },
+    "ibit_iv_slope": {
+        "category": "options_surface",
+        "surface_col": "ibit_iv_slope",
+        "btc_only": True,
+        "oos_only": True,
+        "params": {},
+        "bounds": {},
+    },
+    "macro_event_window": {
+        "category": "macro_events",
+        "causal": True,  # events are scheduled in advance
+        "params": {"pre_days": 0, "post_days": 0},
+        "bounds": {"pre_days": [0, 2], "post_days": [0, 2]},
+    },
 }
 
 
@@ -290,11 +328,48 @@ def compute_asset_factors(
     """Factors for one asset: single-asset factors use that asset's close."""
     overrides = param_overrides or {}
     col = f"{asset}-USD"
+    intraday = service.load_intraday(service.INTRADAY_CSV)
+    ohlc: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None
+    if service.FIXTURE.exists():
+        ohlc = service._load_fixture_ohlc(str(service.FIXTURE))
+    ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
+    surface = ibit_surface_metrics(ibit_chain) if ibit_chain is not None else None
+    macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     out: dict[str, pd.Series] = {}
     for name, spec in FACTOR_SPECS.items():
         params = {**spec["params"], **overrides.get(name, {})}
         cat = spec["category"]
-        if cat == "vol_index":
+        if cat == "intraday":
+            if intraday is None or col not in intraday:
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            raw = daily_bipower_jump_ratio(intraday[col], **params).reindex(
+                closes.index
+            )
+        elif cat == "ohlc":
+            if ohlc is None or col not in ohlc[3].columns:
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            spike = daily_range_vol_spike(
+                ohlc[1][col].astype(float),
+                ohlc[2][col].astype(float),
+                ohlc[3][col].astype(float),
+                **params,
+            )
+            raw = spike.reindex(closes.index)
+        elif cat == "options_surface":
+            if asset != "BTC" or surface is None:
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            raw = surface[spec["surface_col"]].astype(float).reindex(closes.index)
+        elif cat == "macro_events":
+            if macro_events is None:
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            raw = macro_event_flag(
+                cast(pd.DatetimeIndex, closes.index), macro_events, **params
+            )
+        elif cat == "vol_index":
             vol_col = spec["vol_col"].format(A=asset)
             if (
                 vol_index is None
@@ -463,6 +538,10 @@ def run_board(
     funding = service.load_funding(service.FUNDING_CSV)
     external = service.load_factors(service.FACTORS_CSV)
     vol_index = service.load_vol_index(service.VOL_INDEX_CSV)
+    intraday = service.load_intraday(service.INTRADAY_CSV)
+    fixture_ok = service.FIXTURE.exists()
+    ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
+    macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     rmask = regime_mask(closes, regime_filter)
     is_start = VOL_IS_START if target == "vrp" else IS_START
     is_end = VOL_IS_END if target == "vrp" else IS_END
@@ -489,14 +568,28 @@ def run_board(
             if cat == "external":
                 src = external
                 key = spec["ext_col"].format(a=asset.lower())
+                missing = src is None or key not in src.columns
             elif cat == "positioning":
                 src, key = funding, col
+                missing = src is None or key not in src.columns
             elif cat == "vol_index":
                 src = vol_index
                 key = spec["vol_col"].format(A=asset)
+                missing = src is None or key not in src.columns
+            elif cat == "intraday":
+                missing = intraday is None or col not in intraday
+            elif cat == "ohlc":
+                missing = not fixture_ok
+            elif cat == "options_surface":
+                missing = ibit_chain is None or (
+                    bool(spec.get("btc_only")) and asset != "BTC"
+                )
+            elif cat == "macro_events":
+                missing = macro_events is None
             else:
                 src, key = closes, col
-            if src is None or key not in src.columns:
+                missing = src is None or key not in src.columns
+            if missing:
                 status = "missing"
             # Availability counts only the scored window: a source whose
             # data all sits past `end` reports insufficient, not ok.

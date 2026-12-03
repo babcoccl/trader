@@ -1,0 +1,200 @@
+"""Multi-sleeve portfolio diagnostics: independent Half-Kelly sizing with a
+worst-shock leverage cap (Chan), pairwise correlation audit, blended portfolio
+metrics, and Davey's 180-day Monte Carlo live incubation performance cone.
+
+Backtest-only analytics; nothing here allocates live capital.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from trader.backtest import stats as bt_stats
+
+PERIODS_PER_YEAR: float = 365.0
+CONE_CHECKPOINTS: tuple[int, ...] = (30, 60, 90, 120, 180)
+
+
+def independent_half_kelly(
+    daily_returns: pd.Series,
+    *,
+    periods_per_year: float = PERIODS_PER_YEAR,
+    max_weight: float = 1.0,
+    max_single_day_loss: float = 0.20,
+) -> dict[str, float]:
+    """Independent per-sleeve Half-Kelly capped by worst historical 1-day shock (Chan).
+
+    Returns: {"full_kelly": float, "half_kelly": float, "shock_cap": float,
+    "recommended_weight": float}.
+    """
+    zeros = {
+        "full_kelly": 0.0,
+        "half_kelly": 0.0,
+        "shock_cap": 0.0,
+        "recommended_weight": 0.0,
+    }
+    r = daily_returns.dropna().to_numpy(dtype=float)
+    r = r[np.isfinite(r)]
+    if len(r) < 30:
+        return zeros
+    var_ann = float(np.var(r, ddof=1) * periods_per_year)
+    if var_ann <= 1e-15:
+        return zeros
+    mu_ann = float(np.mean(r) * periods_per_year)
+    full_kelly = max(0.0, mu_ann / var_ann)
+    half_kelly = 0.5 * full_kelly
+    worst_drop = abs(float(np.min(r)))
+    shock_cap = (max_single_day_loss / worst_drop) if worst_drop > 1e-12 else max_weight
+    recommended_weight = min(max_weight, half_kelly, shock_cap)
+    return {
+        "full_kelly": float(full_kelly),
+        "half_kelly": float(half_kelly),
+        "shock_cap": float(shock_cap),
+        "recommended_weight": float(recommended_weight),
+    }
+
+
+def live_incubation_cone(
+    daily_returns: pd.Series,
+    *,
+    horizon_days: int = 180,
+    n_sims: int = 2500,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Davey Monte Carlo performance cone (p05..p95) at day checkpoints
+    [30, 60, 90, 120, 180] (clamped to ``horizon_days``) plus a 95th-percentile
+    cone max drawdown (``cone_dd95``)."""
+    r = daily_returns.dropna().to_numpy(dtype=float)
+    r = r[np.isfinite(r)]
+    empty: dict[str, Any] = {"checkpoints": [], "cone_dd95": 0.0, "n_sims": n_sims}
+    if len(r) < 5 or horizon_days < 1 or n_sims < 1:
+        return empty
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(r), size=(n_sims, horizon_days))
+    sampled = r[idx]
+    growth = np.maximum(1.0 + sampled, 1e-9)
+    paths = np.concatenate([np.ones((n_sims, 1)), np.cumprod(growth, axis=1)], axis=1)
+    peaks = np.maximum.accumulate(paths, axis=1)
+    max_dds = (paths / peaks - 1.0).min(axis=1)
+    checkpoints: list[dict[str, float]] = []
+    for day in CONE_CHECKPOINTS:
+        if day > horizon_days:
+            continue
+        level = paths[:, day] - 1.0
+        checkpoints.append(
+            {
+                "day": float(day),
+                "p05": float(np.quantile(level, 0.05)),
+                "p25": float(np.quantile(level, 0.25)),
+                "p50": float(np.quantile(level, 0.50)),
+                "p75": float(np.quantile(level, 0.75)),
+                "p95": float(np.quantile(level, 0.95)),
+            }
+        )
+    return {
+        "checkpoints": checkpoints,
+        # 5th percentile of max drawdowns (more negative = worse): the cone's
+        # 95% worst-case drawdown envelope.
+        "cone_dd95": float(np.quantile(max_dds, 0.05)),
+        "n_sims": float(n_sims),
+    }
+
+
+def _series_metrics(
+    r_port: pd.Series, periods_per_year: float = PERIODS_PER_YEAR
+) -> dict[str, float]:
+    eq = (1.0 + r_port).cumprod()
+    n = len(r_port)
+    years = n / periods_per_year
+    total = float(eq.iloc[-1]) if n else 1.0
+    cagr = float(total ** (1.0 / years) - 1.0) if years > 0 and total > 0 else -1.0
+    max_dd = float((eq / eq.cummax() - 1.0).min()) if n else 0.0
+    calmar = cagr / abs(max_dd) if max_dd < -1e-15 else 0.0
+    std = float(r_port.std(ddof=1)) if n > 1 else 0.0
+    sharpe = (
+        float(r_port.mean() / std * math.sqrt(periods_per_year)) if std > 1e-15 else 0.0
+    )
+    tail = bt_stats.tail_risk_metrics(r_port.to_numpy(dtype=float), periods_per_year)
+    dsr = bt_stats.deflated_sharpe_ratio(r_port.to_numpy(dtype=float), n_trials=1)
+    return {
+        "cagr": cagr,
+        "max_dd": max_dd,
+        "calmar": float(calmar),
+        "sharpe": sharpe,
+        "sortino": tail["sortino"],
+        "cvar_99": tail["cvar_99"],
+        "dsr": dsr["dsr"],
+    }
+
+
+def evaluate_portfolio(
+    sleeve_equities: dict[str, pd.Series],
+    weights: dict[str, float] | None = None,
+    *,
+    corr_warn_threshold: float = 0.30,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Align sleeves on their shared overlap, compute the correlation matrix and
+    high-correlation warnings, per-sleeve Half-Kelly, blended portfolio metrics,
+    and the 180-day Davey live incubation cone."""
+    names = list(sleeve_equities)
+    if not names:
+        raise ValueError("evaluate_portfolio needs at least one sleeve")
+    frame = pd.DataFrame({k: v for k, v in sleeve_equities.items()}).sort_index()
+    frame = frame.ffill().dropna()
+    if frame.empty:
+        raise ValueError("sleeves share no overlapping dates")
+    rets = frame.pct_change().dropna()
+
+    if weights is None:
+        weights = {name: 1.0 / len(names) for name in names}
+    missing = [n for n in names if n not in weights]
+    if missing:
+        raise ValueError(f"missing weights for sleeves: {missing}")
+    total_weight = float(sum(weights.values()))
+    if total_weight <= 0.0:
+        raise ValueError("sum of portfolio weights must be positive")
+
+    corr = rets.corr()
+    corr_mat = corr.to_numpy(dtype=float)
+    pos = {name: i for i, name in enumerate(corr.columns)}
+    high_corr_pairs: list[dict[str, Any]] = []
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            value = float(corr_mat[pos[a], pos[b]])
+            if abs(value) > corr_warn_threshold:
+                high_corr_pairs.append({"a": a, "b": b, "corr": value})
+
+    w_vec = np.array([weights[n] for n in names], dtype=float)
+    r_port = pd.Series(
+        rets.to_numpy(dtype=float) @ w_vec, index=rets.index, name="portfolio"
+    )
+
+    per_sleeve: dict[str, Any] = {}
+    for name in names:
+        per_sleeve[name] = {
+            "kelly": independent_half_kelly(rets[name]),
+            "metrics": _series_metrics(rets[name].dropna()),
+        }
+
+    portfolio_metrics = _series_metrics(r_port)
+    cone = live_incubation_cone(r_port, seed=seed)
+
+    return {
+        "sleeves": names,
+        "weights": {n: float(weights[n]) for n in names},
+        "start": str(rets.index[0].date()),
+        "end": str(rets.index[-1].date()),
+        "n_days": int(len(rets)),
+        "correlation": {
+            a: {b: float(corr_mat[pos[a], pos[b]]) for b in names} for a in names
+        },
+        "high_corr_pairs": high_corr_pairs,
+        "per_sleeve": per_sleeve,
+        "portfolio": portfolio_metrics,
+        "incubation_cone": cone,
+    }

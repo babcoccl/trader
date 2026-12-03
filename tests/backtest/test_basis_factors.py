@@ -99,7 +99,6 @@ def test_fetch_basis_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
             }
         ]
     }
-    chart_payload = {"result": {"ticks": [day_ms], "close": [101.0]}}
     hosts_hit: list[str] = []
 
     class _Resp:
@@ -122,19 +121,12 @@ def test_fetch_basis_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
         if "history.deribit.com" in url or "get_instruments" in url:
             return _Resp(json.dumps(instruments_payload).encode())
         if "get_tradingview_chart_data" in url:
-            return _Resp(json.dumps(chart_payload).encode())
+            close = 100.0 if "BTC-PERPETUAL" in url else 101.0
+            payload = {"result": {"ticks": [day_ms], "close": [close]}}
+            return _Resp(json.dumps(payload).encode())
         raise AssertionError(f"unexpected url {url}")
 
     monkeypatch.setattr(fbd, "_open", fake_open)
-    # ``fetch_daily`` uses urllib directly; stub the spot series instead.
-    monkeypatch.setattr(
-        fbd,
-        "fetch_daily",
-        lambda pair, clock=None: {
-            "2024-01-01": (100.0, 100.0, 100.0, 100.0),
-            "2024-01-02": (100.0, 100.0, 100.0, 100.0),
-        },
-    )
 
     class _FixedClock:
         def now(self) -> datetime:

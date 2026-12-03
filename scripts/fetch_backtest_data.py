@@ -529,8 +529,8 @@ DERIBIT_HISTORY = "https://history.deribit.com/api/v2/public/get_instruments"
 DERIBIT_ACTIVE = "https://www.deribit.com/api/v2/public/get_instruments"
 DERIBIT_CHART = "https://www.deribit.com/api/v2/public/get_tradingview_chart_data"
 BASIS_CURRENCIES: dict[str, tuple[str, str]] = {
-    "BTC": ("BTC-USD", "BTCUSDT"),
-    "ETH": ("ETH-USD", "ETHUSDT"),
+    "BTC": ("BTC-USD", "BTC-PERPETUAL"),
+    "ETH": ("ETH-USD", "ETH-PERPETUAL"),
 }
 FRONT_DTE_RANGE = (15, 60)
 FRONT_DTE_TARGET = 30
@@ -643,20 +643,24 @@ def fetch_basis(
 ) -> dict[str, tuple[float | None, float | None, int | None, int | None]]:
     """Daily term-structure basis for one currency from public Deribit data.
 
-    Spot closes come from the same Binance daily series the backtest
-    fixture uses (``BTCUSDT``/``ETHUSDT``).
+    The spot leg is the Deribit perpetual close from the same 08:00 UTC
+    candle boundary as the dated futures, so both legs of the basis are
+    sampled at the same instant (within minutes of index). Binance daily
+    closes are midnight-aligned and would mis-time the legs by 16 hours.
     """
     clock = clock or SystemClock()
-    _, binance_pair = BASIS_CURRENCIES[currency]
-    spot_rows = fetch_daily(binance_pair, clock)
-    spot_closes = {day: ohlc[3] for day, ohlc in spot_rows.items()}
+    _, perpetual = BASIS_CURRENCIES[currency]
+    end_ms = int(clock.now().timestamp() * 1000)
+    spot_closes = fetch_contract_closes(
+        perpetual, int(START.timestamp() * 1000), end_ms
+    )
+    time.sleep(0.2)
     contracts = fetch_future_instruments(currency)
     monthly = [
         c
         for c in contracts
         if c.get("settlement_period") == "month" and c.get("quote_currency") == "USD"
     ]
-    end_ms = int(clock.now().timestamp() * 1000)
     contract_closes: dict[str, dict[str, float]] = {}
     for c in monthly:
         name = str(c.get("instrument_name", ""))

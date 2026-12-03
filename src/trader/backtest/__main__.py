@@ -122,8 +122,28 @@ def main() -> None:
         time_col = next((c for c in ("date", "timestamp") if c in frame.columns), None)
         index: pd.DatetimeIndex | None = None
         if time_col is not None:
-            frame = frame.sort_values(time_col).reset_index(drop=True)
-            index = pd.DatetimeIndex(pd.to_datetime(frame[time_col]))
+            raw_times = frame[time_col]
+            if pd.api.types.is_numeric_dtype(raw_times):
+                # Unix epochs arrive as ints/floats; ``pd.to_datetime`` would
+                # read them as nanoseconds, so infer the unit from magnitude.
+                magnitude = float(raw_times.abs().median())
+                unit = (
+                    "s"
+                    if magnitude < 1e11
+                    else "ms"
+                    if magnitude < 1e14
+                    else "us"
+                    if magnitude < 1e17
+                    else "ns"
+                )
+                times = pd.to_datetime(raw_times, unit=unit)
+            else:
+                # Parse first, then sort: slash-formatted dates do not order
+                # chronologically as raw text.
+                times = pd.to_datetime(raw_times)
+            frame = frame.assign(**{time_col: times}).sort_values(time_col)
+            frame = frame.reset_index(drop=True)
+            index = pd.DatetimeIndex(frame[time_col])
         spread = pd.Series(
             np.log(frame[col_b.strip()].to_numpy(dtype=np.float64))
             - np.log(frame[col_a.strip()].to_numpy(dtype=np.float64)),

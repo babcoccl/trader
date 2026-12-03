@@ -15,6 +15,7 @@ import pandas as pd
 
 from trader.backtest import engine
 from trader.backtest.options_engine import (
+    _STRUCTURE_VALUES,
     OptionsRunMeta,
     Structure,
     is_debit_structure,
@@ -203,6 +204,7 @@ def run_real_chain_options(
     *,
     symbol: str = "IBIT",
     structure: Structure = "iron_condor",
+    structure_series: pd.Series | None = None,
     dte_days: int = 7,
     short_delta: float = 0.20,
     wing_delta: float = 0.10,
@@ -227,6 +229,11 @@ def run_real_chain_options(
         raise ValueError("no chain dates in requested window")
 
     sig = entry_signal.shift(1).reindex(all_dates).fillna(False).astype(bool)
+    struct_s = (
+        structure_series.shift(1).reindex(all_dates)
+        if structure_series is not None
+        else None
+    )
     by_date = {
         cast(pd.Timestamp, d): grp for d, grp in chain.groupby("date", sort=False)
     }
@@ -247,7 +254,6 @@ def run_real_chain_options(
     nav = 1.0
     cash = 1.0
     pos: _ChainPosition | None = None
-    is_debit = is_debit_structure(structure)
 
     for idx_i, t in enumerate(all_dates):
         day_chain = by_date[t]
@@ -372,10 +378,23 @@ def run_real_chain_options(
                 pos = None
                 nav = cash
 
-        if pos is None and bool(sig[t]):
+        eff_structure: Structure | None = structure
+        if struct_s is not None:
+            raw_struct = struct_s[t]
+            if not isinstance(raw_struct, str):
+                eff_structure = None
+            else:
+                raw_struct = raw_struct.strip()
+                if raw_struct == "":
+                    eff_structure = None
+                elif raw_struct in _STRUCTURE_VALUES:
+                    eff_structure = cast(Structure, raw_struct)
+
+        if pos is None and bool(sig[t]) and eff_structure is not None:
+            is_debit = is_debit_structure(eff_structure)
             picked = select_chain_legs(
                 day_chain,
-                structure=structure,
+                structure=eff_structure,
                 dte_days=dte_days,
                 short_delta=short_delta,
                 wing_delta=wing_delta,
@@ -384,7 +403,7 @@ def run_real_chain_options(
                 cycles_skipped_missing_quote += 1
             else:
                 expiry, quote_rows = picked
-                roles = _structure_roles(structure, short_delta, wing_delta)
+                roles = _structure_roles(eff_structure, short_delta, wing_delta)
                 legs: list[_ChainLeg] = []
                 entry_prices: list[float] = []
                 for (side, is_short, _), row in zip(roles, quote_rows, strict=True):

@@ -15,7 +15,7 @@ across all fills.
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, cast, get_args
 
 import numpy as np
 import pandas as pd
@@ -57,6 +57,9 @@ class OptionsRunMeta:
     cycle_returns: pd.Series
     # Count of early-assignment forced closes.
     assignments: int
+
+
+_STRUCTURE_VALUES = frozenset(get_args(Structure))
 
 
 def us_session_close_prices(
@@ -232,6 +235,7 @@ def run_defined_risk_options(
     *,
     symbol: str = "BTC-USD",
     structure: Structure = "iron_condor",
+    structure_series: pd.Series | None = None,
     dte_days: int = 7,
     short_delta: float = 0.20,
     wing_delta: float = 0.10,
@@ -249,9 +253,17 @@ def run_defined_risk_options(
     ``spot_us`` is the output of ``us_session_close_prices`` (weekday
     20:00 UTC marks). ``entry_signal`` and ``dvol_daily`` are shifted one
     day before use so no same-day information enters the entry decision.
+
+    ``structure_series`` is an optional unshifted daily per-bar structure
+    override: it is shifted one day alongside ``entry_signal`` and, when the
+    shifted value is a valid ``Structure`` string, replaces the scalar
+    ``structure`` for that entry. ``None``/NaN/empty values skip opening.
     """
     idx = spot_us.loc[start:end].index
     sig = entry_signal.shift(1).reindex(idx).fillna(False).astype(bool)
+    struct_s = (
+        structure_series.shift(1).reindex(idx) if structure_series is not None else None
+    )
     iv_entry = dvol_daily.shift(1).reindex(idx)
     dvol_mtm = dvol_daily.reindex(idx).ffill(limit=3)
 
@@ -361,9 +373,22 @@ def run_defined_risk_options(
                 # re-entry is sized on post-loss equity, not yesterday's nav
                 nav = cash
 
+        eff_structure: Structure | None = structure
+        if struct_s is not None:
+            raw_struct = struct_s[t]
+            if not isinstance(raw_struct, str):
+                eff_structure = None
+            else:
+                raw_struct = raw_struct.strip()
+                if raw_struct == "":
+                    eff_structure = None
+                elif raw_struct in _STRUCTURE_VALUES:
+                    eff_structure = cast(Structure, raw_struct)
+
         if (
             pos is None
             and bool(sig[t])
+            and eff_structure is not None
             and math.isfinite(iv_entry[t])
             and iv_entry[t] > 0.0
         ):
@@ -373,7 +398,7 @@ def run_defined_risk_options(
                 actual_dte = (expiry - t).days
                 dvol_in = float(iv_entry[t])
                 legs = _structure_legs(
-                    structure,
+                    eff_structure,
                     spot,
                     actual_dte / 365.0,
                     dvol_in,
@@ -386,7 +411,7 @@ def run_defined_risk_options(
                 ]
                 credit_per_unit = _close_debit(legs, mids)
                 entry_cost_per_unit = sum(cost.leg_cost(m, spot) for m in mids)
-                is_debit = is_debit_structure(structure)
+                is_debit = is_debit_structure(eff_structure)
                 debit_per_unit = -credit_per_unit
                 eligible = (
                     debit_per_unit > 0.0

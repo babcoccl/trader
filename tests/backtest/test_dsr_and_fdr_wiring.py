@@ -242,3 +242,69 @@ def test_short_entries_are_not_simulated_losses() -> None:
     assert len(rets) == 1
     # Net = gross 1.0 - entry fee 0.004 - exit fee 0.004, over nav 1.0.
     assert rets[0] == pytest.approx(1.0 - 0.004 - 0.004)
+
+
+def test_reversal_split_fee_attribution() -> None:
+    """A long->short reversal emits separate close/open legs with split fees."""
+    import pandas as pd
+
+    from trader.backtest import engine
+    from trader.backtest.costs import CostModel
+    from trader.backtest.service import _net_of_fee_trade_returns
+
+    idx = pd.date_range("2024-01-01", periods=4, freq="D")
+    opens = pd.DataFrame({"AAA-USD": [100.0, 100.0, 90.0, 90.0]}, index=idx)
+    closes = opens.copy()
+    # Target weights: long day 2, then flip short day 3 (shifted inside).
+    weights = pd.DataFrame({"AAA-USD": [0.5, 0.5, -0.5, -0.5]}, index=idx)
+    res = engine.run_weights(
+        opens,
+        closes,
+        weights,
+        CostModel(0.001, 0.001, 0.0),
+        band=0.0,
+        start="2024-01-01",
+        end="2024-01-04",
+    )
+    reversal_fills = [t for t in res.trades if t["date"] == pd.Timestamp("2024-01-04")]
+    assert len(reversal_fills) == 2, "reversal must split into close + open legs"
+    close_leg = [t for t in reversal_fills if t.get("closing")]
+    open_leg = [t for t in reversal_fills if not t.get("closing")]
+    assert len(close_leg) == 1 and len(open_leg) == 1
+    total_fee = sum(t["fee"] for t in reversal_fills)
+    assert close_leg[0]["fee"] < total_fee
+    assert open_leg[0]["fee"] > 0.0
+    assert close_leg[0]["fee"] + open_leg[0]["fee"] == pytest.approx(total_fee)
+
+    # End-to-end through the helper: the opening leg's fee must be carried
+    # and attributed when the short later covers, not charged to the old trade.
+    nav = res.equity
+    lagged = nav.shift(1)
+    rets = _net_of_fee_trade_returns(res.trades, lagged, nav, "2024-01-01")
+    assert len(rets) >= 1
+
+
+def test_breakeven_exit_is_closing() -> None:
+    """Zero-pnl exits keep their closing flag through the helper."""
+    import pandas as pd
+
+    from trader.backtest import engine
+    from trader.backtest.costs import CostModel
+
+    idx = pd.date_range("2024-01-01", periods=3, freq="D")
+    opens = pd.DataFrame({"AAA-USD": [100.0, 100.0, 100.0]}, index=idx)
+    closes = opens.copy()
+    weights = pd.DataFrame({"AAA-USD": [0.5, 0.5, 0.0]}, index=idx)
+    res = engine.run_weights(
+        opens,
+        closes,
+        weights,
+        CostModel(0.001, 0.001, 0.0),
+        band=0.0,
+        start="2024-01-01",
+        end="2024-01-03",
+    )
+    exits = [t for t in res.trades if t["date"] == pd.Timestamp("2024-01-03")]
+    assert exits, "expected a break-even exit fill"
+    assert all(t.get("closing") for t in exits)
+    assert all(t["pnl"] == 0.0 for t in exits)

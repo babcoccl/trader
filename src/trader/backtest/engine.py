@@ -201,10 +201,14 @@ def run_weights(
                 qty = notional / o[s]
                 prev_units = units[s]
                 side: Literal["BUY", "SELL"]
+                # (size, pnl, closing) legs: a reversal emits the closing
+                # leg for the old position plus an opening leg for the new
+                # one, each carrying its own share of the order's fee.
+                legs: list[tuple[float, float, bool]]
                 if t > cur:
                     side = "BUY"
                     if prev_units >= 0:
-                        pnl = 0.0
+                        legs = [(qty, 0.0, False)]
                         basis[s] = (basis[s] * prev_units + notional) / (
                             prev_units + qty
                         )
@@ -212,45 +216,50 @@ def run_weights(
                         # Covering a short: pnl vs the short basis.
                         cover = min(qty, -prev_units)
                         pnl = (basis[s] - o[s]) * cover
-                        # Any remainder flips long at today's open; only the
-                        # covered units are the fill's size (mirrors the SELL
-                        # branch, which clamps qty to the sold portion).
-                        flips_long = qty - cover > 1e-12
-                        qty = cover
+                        remainder = qty - cover
+                        legs = [(cover, pnl, True)]
+                        if remainder > 1e-12:
+                            # The remainder flips long at today's open.
+                            legs.append((remainder, 0.0, False))
                         basis[s] = (
                             o[s]
-                            if flips_long
-                            else (0.0 if abs(prev_units + qty) <= 1e-12 else basis[s])
+                            if remainder > 1e-12
+                            else (0.0 if abs(prev_units + cover) <= 1e-12 else basis[s])
                         )
                 else:
                     side = "SELL"
                     if prev_units > 0:
                         sold = min(qty, prev_units)
                         pnl = (o[s] - basis[s]) * sold
-                        qty = sold
-                        # Flipping to a short opens it at today's open.
+                        remainder = qty - sold
+                        legs = [(sold, pnl, True)]
+                        if remainder > 1e-12:
+                            # Flipping to a short opens it at today's open.
+                            legs.append((remainder, 0.0, False))
                         basis[s] = (
                             o[s]
-                            if qty < notional / o[s] - 1e-12
+                            if remainder > 1e-12
                             else (0.0 if prev_units - sold <= 1e-12 else basis[s])
                         )
                     else:
                         # Adding to a short: extend the short basis.
-                        pnl = 0.0
+                        legs = [(qty, 0.0, False)]
                         basis[s] = (basis[s] * -prev_units + notional) / (
                             -prev_units + qty
                         )
-                trades.append(
-                    {
-                        "date": day,
-                        "symbol": s,
-                        "side": side,
-                        "size": qty,
-                        "price": o[s],
-                        "pnl": pnl,
-                        "fee": fee_paid * notional / traded,
-                    }
-                )
+                for leg_qty, leg_pnl, leg_closing in legs:
+                    trades.append(
+                        {
+                            "date": day,
+                            "symbol": s,
+                            "side": side,
+                            "size": leg_qty,
+                            "price": o[s],
+                            "pnl": leg_pnl,
+                            "fee": fee_paid * (leg_qty * o[s]) / traded,
+                            "closing": leg_closing,
+                        }
+                    )
             units = new_units
             cash = (
                 e

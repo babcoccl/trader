@@ -293,6 +293,7 @@ VOL_INDEX_CSV = DATA_DIR / "vol_index_daily.csv"
 IBIT_OPTIONS_CSV = DATA_DIR / "ibit_options_eod.csv"
 MACRO_EVENTS_CSV = DATA_DIR / "macro_events.csv"
 BASIS_CSV = DATA_DIR / "futures_basis_daily.csv"
+MACRO_ONCHAIN_CSV = DATA_DIR / "macro_onchain_daily.csv"
 
 
 def load_funding(path: Path = FUNDING_CSV) -> pd.DataFrame | None:
@@ -350,6 +351,18 @@ def load_basis(path: Path = BASIS_CSV) -> pd.DataFrame | None:
     return pd.read_csv(path, parse_dates=["date"]).set_index("date")
 
 
+def load_macro_onchain(path: Path = MACRO_ONCHAIN_CSV) -> pd.DataFrame | None:
+    """Daily BTC on-chain and macro market series. None if absent.
+
+    Columns ``date, btc_active_addresses, btc_tx_vol_usd,
+    btc_market_cap_usd, btc_hash_rate, btc_miners_revenue_usd,
+    vix_close, us10y_close, dxy_close, hyg_close``.
+    """
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["date"]).set_index("date")
+
+
 def _read_intraday_csv(csv_path: Path) -> dict[str, pd.DataFrame]:
     d = pd.read_csv(csv_path, parse_dates=["timestamp"]).set_index("timestamp")
     symbols = [c[: -len("_open")] for c in d.columns if c.endswith("_open")]
@@ -386,6 +399,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("external_factors", FACTORS_CSV),
         ("vol_index", VOL_INDEX_CSV),
         ("basis", BASIS_CSV),
+        ("macro_onchain", MACRO_ONCHAIN_CSV),
     ):
         if not path.exists():
             out[name] = {"status": "missing"}

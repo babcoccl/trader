@@ -16,6 +16,7 @@ import json
 import math
 import sys
 import time
+import urllib.parse
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
@@ -102,6 +103,11 @@ def main() -> int:
         "--basis", action="store_true", help="write futures_basis_daily.csv"
     )
     parser.add_argument(
+        "--macro-onchain",
+        action="store_true",
+        help="write macro_onchain_daily.csv",
+    )
+    parser.add_argument(
         "--etf-csv", help="manual ETF flow CSV merged into --factors output"
     )
     args = parser.parse_args()
@@ -117,6 +123,8 @@ def main() -> int:
         write_factors(Path(args.etf_csv) if args.etf_csv else None)
     if args.basis:
         write_basis()
+    if args.macro_onchain:
+        write_macro_onchain()
     if (
         args.vol
         or args.funding
@@ -124,6 +132,7 @@ def main() -> int:
         or args.intraday_alts
         or args.factors
         or args.basis
+        or args.macro_onchain
     ) and not args.daily:
         return 0
     data = {sym: fetch_daily(pair) for pair, sym in PAIRS.items()}
@@ -161,7 +170,8 @@ MS_HOUR = 3_600_000
 
 
 def _open(url: str) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": "trader/1.0"})
+    agent = "Mozilla/5.0" if "finance.yahoo.com" in url else "trader/1.0"
+    req = urllib.request.Request(url, headers={"User-Agent": agent})
     return urllib.request.urlopen(req, timeout=30)  # noqa: S310
 
 
@@ -701,6 +711,116 @@ def write_basis(clock: Clock | None = None) -> None:
                 row += list(vals) if vals else ["", "", "", ""]
             w.writerow(row)
     print(f"wrote {BASIS_OUT} ({len(dates)} days)")
+
+
+MACRO_ONCHAIN_OUT = OUT.parent / "macro_onchain_daily.csv"
+BLOCKCHAIN_CHARTS: dict[str, tuple[str, bool]] = {
+    "btc_active_addresses": ("n-unique-addresses", False),
+    "btc_tx_vol_usd": ("estimated-transaction-volume-usd", False),
+    "btc_market_cap_usd": ("market-cap", True),
+    "btc_hash_rate": ("hash-rate", False),
+    "btc_miners_revenue_usd": ("miners-revenue", False),
+}
+YAHOO_SYMBOLS: dict[str, str] = {
+    "vix_close": "^VIX",
+    "us10y_close": "^TNX",
+    "dxy_close": "DX-Y.NYB",
+    "hyg_close": "HYG",
+}
+
+
+def _utc_day(unix_sec: int | float) -> str:
+    return datetime.fromtimestamp(float(unix_sec), tz=UTC).date().isoformat()
+
+
+def _chart_values_by_day(payload: Any) -> dict[str, float]:
+    values = sorted(payload["values"], key=lambda row: float(row["x"]))
+    out: dict[str, float] = {}
+    for row in values:
+        out[_utc_day(row["x"])] = float(row["y"])
+    return out
+
+
+def fetch_blockchain_chart(chart: str, sampled: bool) -> dict[str, float]:
+    """{YYYY-MM-DD: value} from one Blockchain.com chart, UTC-date deduped."""
+    url = (
+        f"https://api.blockchain.info/charts/{chart}"
+        f"?timespan=10years&format=json&sampled={'true' if sampled else 'false'}"
+    )
+    return _chart_values_by_day(_get(url))
+
+
+def fetch_market_cap_chart(clock: Clock | None = None) -> dict[str, float]:
+    """Deterministic calendar-year BTC market-cap daily values.
+
+    Fixed calendar-year requests keep historical sample dates stable across
+    daily refreshes; the rolling 10-year sampled request does not.
+    """
+    clock = clock or SystemClock()
+    now = clock.now()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    today = now.astimezone(UTC).date()
+    out: dict[str, float] = {}
+    for year in range(2017, today.year + 1):
+        url = (
+            "https://api.blockchain.info/charts/market-cap"
+            f"?start={year}-01-01&timespan=367days&format=json&sampled=true"
+        )
+        values = sorted(_get(url)["values"], key=lambda row: float(row["x"]))
+        for row in values:
+            day = datetime.fromtimestamp(float(row["x"]), tz=UTC).date()
+            if day >= today:
+                continue
+            out[day.isoformat()] = float(row["y"])
+        time.sleep(0.2)
+    return out
+
+
+def fetch_yahoo_close(symbol: str) -> dict[str, float]:
+    """{YYYY-MM-DD: close} from Yahoo Finance v8, UTC-date deduped."""
+    encoded = urllib.parse.quote(symbol, safe="")
+    url = (
+        "https://query1.finance.yahoo.com/v8/finance/chart/"
+        f"{encoded}?range=10y&interval=1d"
+    )
+    payload = _get(url)
+    chart = payload.get("chart", payload)
+    result = chart["result"][0]
+    timestamps = result["timestamp"]
+    closes = result["indicators"]["quote"][0]["close"]
+    pairs = sorted(
+        (float(ts), close)
+        for ts, close in zip(timestamps, closes, strict=False)
+        if close is not None
+    )
+    out: dict[str, float] = {}
+    for ts, close in pairs:
+        out[_utc_day(ts)] = float(close)
+    return out
+
+
+def write_macro_onchain(clock: Clock | None = None) -> None:
+    """Write the 10-year BTC on-chain and macro daily CSV."""
+    data: dict[str, dict[str, float]] = {}
+    for col, (chart, sampled) in BLOCKCHAIN_CHARTS.items():
+        if chart == "market-cap":
+            data[col] = fetch_market_cap_chart(clock)
+        else:
+            data[col] = fetch_blockchain_chart(chart, sampled)
+        time.sleep(0.2)
+    for col, symbol in YAHOO_SYMBOLS.items():
+        data[col] = fetch_yahoo_close(symbol)
+        time.sleep(0.2)
+    fields = ["date", *BLOCKCHAIN_CHARTS, *YAHOO_SYMBOLS]
+    dates = sorted({day for rows in data.values() for day in rows})
+    MACRO_ONCHAIN_OUT.parent.mkdir(parents=True, exist_ok=True)
+    with MACRO_ONCHAIN_OUT.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(fields)
+        for day in dates:
+            w.writerow([day, *[data[col].get(day, "") for col in fields[1:]]])
+    print(f"wrote {MACRO_ONCHAIN_OUT} ({len(dates)} days)")
 
 
 if __name__ == "__main__":

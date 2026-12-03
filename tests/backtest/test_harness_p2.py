@@ -24,6 +24,90 @@ def _flat_fixture(days: int = 30) -> tuple[pd.DataFrame, pd.DataFrame]:
     return closes.copy(), closes
 
 
+def _patch_flat_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    opens, closes = _flat_fixture()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+
+
+def test_execute_backtest_rejects_empty_price_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_flat_fixture(monkeypatch)
+    with pytest.raises(ValueError, match="no price data between"):
+        service.execute_backtest(
+            _params(start_date="2020-01-01", end_date="2020-02-01")
+        )
+
+
+def test_execute_backtest_rejects_invalid_candidate_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_flat_fixture(monkeypatch)
+    base = {"start_date": "2024-01-01", "end_date": "2024-01-30"}
+
+    with pytest.raises(ValueError, match="invalid extra_params override"):
+        service.execute_backtest(
+            _params(
+                **base,
+                strategy_sleeve="cross_sectional_momentum",
+                extra_params={"lookback_days": "bad"},
+            )
+        )
+
+    with pytest.raises(ValueError, match="invalid extra_params override"):
+        service.execute_backtest(
+            _params(
+                **base,
+                strategy_sleeve="ping_pong_subsidy",
+                extra_params={"band": "bad"},
+            )
+        )
+
+
+def test_execute_backtest_rejects_unknown_ping_pong_alpha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opens, closes = _flat_fixture()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    monkeypatch.setattr(
+        service,
+        "_load_fixture_ohlc",
+        lambda *a, **k: (opens, opens, opens, closes),
+    )
+
+    with pytest.raises(ValueError, match="unknown alpha_sleeve"):
+        service.execute_backtest(
+            _params(
+                start_date="2024-01-01",
+                end_date="2024-01-30",
+                strategy_sleeve="ping_pong_subsidy",
+                extra_params={"alpha_sleeve": "unknown"},
+            )
+        )
+
+
+def test_data_availability_marks_missing_inputs(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for attr in (
+        "FIXTURE",
+        "FUNDING_CSV",
+        "INTRADAY_CSV",
+        "ALT_INTRADAY_CSV",
+        "FACTORS_CSV",
+        "VOL_INDEX_CSV",
+    ):
+        monkeypatch.setattr(service, attr, tmp_path / f"{attr.lower()}.csv")
+
+    availability = service.data_availability()
+    assert availability
+    assert all(v["status"] == "missing" for v in availability.values())
+
+
+def test_load_funding_missing_returns_none(tmp_path) -> None:
+    assert service.load_funding(tmp_path / "missing.csv") is None
+
+
 def test_gross_exposure_hedged_book() -> None:
     """+0.5/-0.5 book at flat prices: net exposure 0, gross 1."""
     opens, closes = _flat_fixture()

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import numpy as np
+import pandas as pd
 import pytest
 from sqlalchemy import create_engine, delete
 from sqlalchemy.orm import Session
@@ -259,6 +260,22 @@ def _enable(monkeypatch, **overrides: str) -> None:
     get_settings.cache_clear()
 
 
+def test_one_source_prefers_source_with_widest_coverage() -> None:
+    idx = pd.DatetimeIndex(["2026-11-19", "2026-11-20"], name="open_time", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "close": [100.0, 999.0, 101.0],
+            "source": ["primary", "backup", "primary"],
+        },
+        index=[idx[0], idx[0], idx[1]],
+    )
+
+    out = subsidy._one_source(df)
+
+    assert list(out.index) == list(idx)
+    assert out["close"].tolist() == [100.0, 101.0]
+
+
 def test_disabled_by_default(session) -> None:
     snap = subsidy.compute_status(session, FrozenClock(NOW), "paper")
     assert snap.status == "disabled"
@@ -428,6 +445,72 @@ def test_active_and_maker_only_plan(session, monkeypatch) -> None:
     assert Decimal(order["price"]) * Decimal(order["quantity"]) <= Decimal("250")
 
     # A second pass proposes nothing while one is open.
+    assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
+
+
+def test_no_plan_when_sleeve_not_active(session, monkeypatch) -> None:
+    _enable(monkeypatch)
+
+    assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
+
+
+def test_no_plan_without_any_five_minute_close(session, monkeypatch) -> None:
+    _enable(monkeypatch)
+    for candle in _daily_candles("BTC-USD", 60, 60000, drift=0.0):
+        session.add(candle)
+    _fund(session)
+    session.flush()
+
+    assert subsidy.compute_status(session, FrozenClock(NOW), "paper").status == "active"
+    assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
+
+
+def test_no_plan_when_configured_order_is_below_minimum(session, monkeypatch) -> None:
+    _enable(monkeypatch, TRADER_SUBSIDY_ORDER_NOTIONAL_USD="5")
+    for candle in _daily_candles("BTC-USD", 60, 60000, drift=0.0):
+        session.add(candle)
+    session.add(_five_min_close("BTC-USD", "60000"))
+    _fund(session)
+    session.flush()
+
+    assert subsidy.compute_status(session, FrozenClock(NOW), "paper").status == "active"
+    assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
+
+
+def test_no_plan_when_cash_cannot_cover_minimum_after_fee(session, monkeypatch) -> None:
+    _enable(monkeypatch)
+    for candle in _daily_candles("BTC-USD", 60, 60000, drift=0.0):
+        session.add(candle)
+    session.add(_five_min_close("BTC-USD", "60000"))
+    session.flush()
+
+    assert subsidy.compute_status(session, FrozenClock(NOW), "paper").status == "active"
+    assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
+
+
+def test_no_plan_when_lot_rounding_drops_below_minimum(session, monkeypatch) -> None:
+    _enable(monkeypatch, TRADER_SUBSIDY_ORDER_NOTIONAL_USD="10.0003")
+    for candle in _daily_candles("BTC-USD", 60, 60000, drift=0.0):
+        session.add(candle)
+    session.add(_five_min_close("BTC-USD", "60000"))
+    _fund(session)
+    session.flush()
+
+    assert subsidy.compute_status(session, FrozenClock(NOW), "paper").status == "active"
+    assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
+
+
+def test_no_plan_when_risk_vetoes_stale_price(session, monkeypatch) -> None:
+    _enable(monkeypatch)
+    for candle in _daily_candles("BTC-USD", 60, 60000, drift=0.0):
+        session.add(candle)
+    stale_close = _five_min_close("BTC-USD", "60000")
+    stale_close.open_time = NOW - timedelta(minutes=20)
+    session.add(stale_close)
+    _fund(session)
+    session.flush()
+
+    assert subsidy.compute_status(session, FrozenClock(NOW), "paper").status == "active"
     assert subsidy.propose_ping_pong_plan(session, FrozenClock(NOW), "paper") is None
 
 

@@ -130,7 +130,10 @@ def test_fetch_basis_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         fbd,
         "fetch_daily",
-        lambda pair, clock=None: {"2024-01-01": (100.0, 100.0, 100.0, 100.0)},
+        lambda pair, clock=None: {
+            "2024-01-01": (100.0, 100.0, 100.0, 100.0),
+            "2024-01-02": (100.0, 100.0, 100.0, 100.0),
+        },
     )
 
     class _FixedClock:
@@ -140,11 +143,13 @@ def test_fetch_basis_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
     out = fbd.fetch_basis("BTC", clock=_FixedClock())  # type: ignore[arg-type]
     assert "history.deribit.com" in hosts_hit
     assert "www.deribit.com" in hosts_hit
-    day = "2024-01-01"
+    # The candle stamped 2024-01-01 closes at 08:00 on 2024-01-02, so the
+    # close is dated by the day it becomes known and DTE counts from there.
+    day = "2024-01-02"
     assert day in out
     front_basis, _, front_dte, _ = out[day]
-    assert front_basis == pytest.approx(0.01 * 365 / 30)
-    assert front_dte == 30
+    assert front_basis == pytest.approx(0.01 * 365 / 29)
+    assert front_dte == 29
 
 
 def _write_basis_csv(path: Path, start: str, days: int) -> pd.DatetimeIndex:

@@ -566,7 +566,15 @@ def fetch_contract_closes(
         if not ticks:
             break
         for ts, close in zip(ticks, closes, strict=True):
-            day = datetime.fromtimestamp(int(ts) / 1000, tz=UTC).strftime("%Y-%m-%d")
+            # Deribit 1D candles open at 08:00 UTC and close 24h later, so
+            # a candle stamped day D is only fully known at 08:00 on D+1.
+            # Date each close by the day it becomes known and drop candles
+            # whose window ends after ``end_ms`` (still-open candles) so the
+            # factor board's one-day lag can never read a future close.
+            candle_end = int(ts) + MS_DAY
+            if candle_end > end_ms:
+                continue
+            day = datetime.fromtimestamp(candle_end / 1000, tz=UTC).strftime("%Y-%m-%d")
             rows[day] = float(close)
         start_ms = int(ticks[-1]) + MS_DAY
         if len(ticks) < 1000:

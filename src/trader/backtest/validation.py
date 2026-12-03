@@ -117,11 +117,12 @@ def plateau_stability(
     """
     keys = sorted(param_grid)
     values = [param_grid[k] for k in keys]
-    combos = list(itertools.product(*values))
-    if len(combos) > MAX_PLATEAU_COMBOS:
+    n_combos = math.prod(len(v) for v in values) if values else 1
+    if n_combos > MAX_PLATEAU_COMBOS:
         raise ValueError(
-            f"param grid has {len(combos)} combinations; cap is {MAX_PLATEAU_COMBOS}"
+            f"param grid has {n_combos} combinations; cap is {MAX_PLATEAU_COMBOS}"
         )
+    combos = list(itertools.product(*values))
 
     weights_cache: service._WeightsCache = {}
 

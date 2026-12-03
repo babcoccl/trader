@@ -17,6 +17,17 @@ class CostModel:
     maker_fee: float
     taker_fee: float
     slippage: float
+    quadratic_impact: float = 0.0
+    directional_slip_mult: float = 1.0
+
+    def trade_cost(self, traded_notional: float, equity: float) -> float:
+        """Total fee plus linear and convex slippage in normalized equity units."""
+        frac = traded_notional / equity if equity > 0 else 0.0
+        linear = traded_notional * (
+            self.taker_fee + self.slippage * self.directional_slip_mult
+        )
+        convex = equity * self.quadratic_impact * (frac**2)
+        return linear + convex
 
 
 @dataclass(frozen=True)

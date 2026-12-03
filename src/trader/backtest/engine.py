@@ -145,6 +145,77 @@ def run(
     )
 
 
+def limit_fill_price(
+    side: Literal["BUY", "SELL"],
+    limit_price: float,
+    bar_open: float,
+    bar_high: float,
+    bar_low: float,
+    trade_through_bps: float = 1.0,
+) -> float | None:
+    """Strict trade-through limit fill price, or ``None`` when unfilled.
+
+    A favorable opening gap fills at the open. Otherwise the bar must trade
+    strictly through the limit by ``trade_through_bps``; touching the limit
+    does not fill.
+    """
+    cushion = trade_through_bps / 10_000
+    if side == "BUY":
+        if bar_open <= limit_price:
+            return bar_open
+        if bar_low < limit_price * (1 - cushion):
+            return limit_price
+        return None
+    if bar_open >= limit_price:
+        return bar_open
+    if bar_high > limit_price * (1 + cushion):
+        return limit_price
+    return None
+
+
+def audit_universe_coverage(
+    closes: pd.DataFrame,
+    start: str | None = None,
+    end: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Audit per-symbol listing history and missing bars over ``[start:end]``."""
+    window = closes if start is None and end is None else closes.loc[start:end]
+    total_bars = len(window.index)
+    audit: dict[str, dict[str, Any]] = {}
+    for symbol in window.columns:
+        valid_flags = [bool(valid) for valid in window[symbol].notna().tolist()]
+        valid_count = sum(valid_flags)
+        missing_bars = total_bars - valid_count
+        info: dict[str, Any]
+        if valid_count == 0:
+            info = {
+                "first_valid": None,
+                "last_valid": None,
+                "total_bars": total_bars,
+                "missing_bars": missing_bars,
+                "pre_listing_bars": total_bars,
+                "internal_gap_bars": 0,
+                "partial_history": False,
+            }
+        else:
+            first_pos = valid_flags.index(True)
+            last_pos = total_bars - 1 - valid_flags[::-1].index(True)
+            internal_gap_bars = valid_flags[first_pos : last_pos + 1].count(False)
+            first_valid = pd.Timestamp(window.index[first_pos]).date().isoformat()
+            last_valid = pd.Timestamp(window.index[last_pos]).date().isoformat()
+            info = {
+                "first_valid": first_valid,
+                "last_valid": last_valid,
+                "total_bars": total_bars,
+                "missing_bars": missing_bars,
+                "pre_listing_bars": first_pos,
+                "internal_gap_bars": internal_gap_bars,
+                "partial_history": first_pos > 0,
+            }
+        audit[str(symbol)] = info
+    return audit
+
+
 def run_weights(
     opens: pd.DataFrame,
     closes: pd.DataFrame,
@@ -171,7 +242,6 @@ def run_weights(
     held: list[dict[str, float]] = []
     exposure = pd.Series(index=idx, dtype=float)
     gross_exposure = pd.Series(index=idx, dtype=float)
-    fee_rate = cost.taker_fee + cost.slippage
     trades: list[TradeFill] = []
     basis = {s: 0.0 for s in symbols}
 
@@ -189,7 +259,7 @@ def run_weights(
                 traded += abs(t - cur) * e
                 new_units[s] = t * e / o[s]
         if traded > 0:
-            fee_paid = traded * fee_rate
+            fee_paid = cost.trade_cost(traded, e)
             for s in symbols:
                 if math.isnan(o[s]):
                     continue

@@ -109,6 +109,41 @@ def test_ibit_surface_metrics_exact() -> None:
     assert row["ibit_iv_slope"] == pytest.approx(0.15)
 
 
+def test_ibit_surface_metrics_no_front_expiry_slope_is_nan() -> None:
+    # Only a 19 DTE and a 30 DTE expiry: the 3..21 fallback may feed the
+    # skew leg, but the slope needs a strict 5..14 front expiry.
+    date = "2024-06-03"
+    rows = [
+        _chain_row(date, 19, "put", -0.25, 0.70),
+        _chain_row(date, 19, "call", 0.25, 0.55),
+        _chain_row(date, 19, "call", 0.50, 0.60),
+        _chain_row(date, 30, "call", 0.50, 0.50),
+    ]
+    out = ibit_surface_metrics(pd.DataFrame(rows))
+    row = out.loc[pd.Timestamp(date)]
+    assert row["ibit_rr25"] == pytest.approx(0.15)
+    assert np.isnan(row["ibit_iv_slope"])
+
+
+def test_ibit_surface_metrics_empty_chain_has_columns() -> None:
+    chain = pd.DataFrame(
+        {
+            "date": pd.to_datetime([]),
+            "expiry": pd.to_datetime([]),
+            "side": [],
+            "strike": [],
+            "bid": [],
+            "ask": [],
+            "delta": [],
+            "iv": [],
+            "spot": [],
+        }
+    )
+    out = ibit_surface_metrics(chain)
+    assert list(out.columns) == ["ibit_rr25", "ibit_iv_slope"]
+    assert len(out) == 0
+
+
 def test_macro_event_flag_window() -> None:
     dates = pd.DatetimeIndex(pd.date_range("2024-06-09", periods=6, freq="D"))
     events = pd.DataFrame({"date": [pd.Timestamp("2024-06-12")], "event_type": ["CPI"]})

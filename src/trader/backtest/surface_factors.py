@@ -140,7 +140,10 @@ def ibit_surface_metrics(chain: pd.DataFrame) -> pd.DataFrame:
                 if np.isfinite(put_iv) and np.isfinite(call_iv)
                 else float("nan")
             )
-        front_atm = _atm_iv(front) if not front.empty else float("nan")
+        # The 3..21 DTE fallback applies to the skew leg only; the slope
+        # requires a true front expiry or no front-vs-back pair exists.
+        slope_front = _pick_expiry(day, 5, 14)
+        front_atm = _atm_iv(slope_front) if not slope_front.empty else float("nan")
         back = _pick_expiry(day, 21, 45)
         back_atm = _atm_iv(back) if not back.empty else float("nan")
         slope = (

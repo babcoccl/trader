@@ -115,6 +115,11 @@ def main() -> None:
         )
         col_a, col_b = (args.cols or "BTC-USD_close,ETH-USD_close").split(",")
         frame = pd.read_csv(csv_path)
+        # Normalize row order: ADF/OU regressions are defined on
+        # oldest-to-newest observations, so a newest-first CSV must not
+        # silently invert the lag structure.
+        if "date" in frame.columns:
+            frame = frame.sort_values("date").reset_index(drop=True)
         spread = pd.Series(
             np.log(frame[col_b.strip()].to_numpy(dtype=np.float64))
             - np.log(frame[col_a.strip()].to_numpy(dtype=np.float64)),

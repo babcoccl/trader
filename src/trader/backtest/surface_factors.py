@@ -149,7 +149,9 @@ def ibit_surface_metrics(chain: pd.DataFrame) -> pd.DataFrame:
             else float("nan")
         )
         rows[pd.Timestamp(date)] = {"ibit_rr25": rr25, "ibit_iv_slope": slope}
-    out = pd.DataFrame.from_dict(rows, orient="index")
+    out = pd.DataFrame.from_dict(
+        rows, orient="index", columns=["ibit_rr25", "ibit_iv_slope"]
+    )
     out.index = pd.DatetimeIndex(out.index)
     return out.sort_index()
 

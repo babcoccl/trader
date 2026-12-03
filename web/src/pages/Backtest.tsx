@@ -194,6 +194,120 @@ function SweepTable({
   );
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function fmtUnknownNumber(value: unknown, digits = 2): string {
+  const n = finiteNumber(value);
+  return n === null ? "—" : n.toFixed(digits);
+}
+
+function fmtUnknownPct(value: unknown): string {
+  const n = finiteNumber(value);
+  return n === null ? "—" : pct(n);
+}
+
+function preferredOosSplit(
+  summary: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const splits = asRecord(summary.splits);
+  if (!splits) return null;
+  const entries = Object.entries(splits).flatMap(([name, value]) => {
+    const split = asRecord(value);
+    return split ? [[name, split] as [string, Record<string, unknown>]] : [];
+  });
+  const first = entries.length ? entries[0] : undefined;
+  const preferred = entries.find(([name]) => name.toLowerCase().includes("oos")) ?? first;
+  return preferred?.[1] ?? null;
+}
+
+function ForensicsMonteCarloCard({ summary }: { summary: Record<string, unknown> }) {
+  const dsr = asRecord(summary.dsr);
+  const mc = asRecord(summary.monte_carlo);
+  const gates = asRecord(summary.gates);
+  const g7 = typeof gates?.G7_DSR === "string" ? gates.G7_DSR : null;
+  const warnings = Array.isArray(summary.overfit_warnings)
+    ? summary.overfit_warnings.filter((w): w is string => typeof w === "string")
+    : null;
+  const split = preferredOosSplit(summary);
+  if (!dsr && !mc && !g7 && warnings === null) return null;
+
+  const rows: Array<[string, string]> = [];
+  if (dsr) {
+    const dsrValue = finiteNumber(dsr.dsr);
+    const trials = finiteNumber(dsr.n_trials);
+    rows.push([
+      "DSR",
+      dsrValue === null
+        ? "—"
+        : `${dsrValue.toFixed(3)}${trials === null ? "" : ` (N=${trials})`}`,
+    ]);
+  }
+  if (split) {
+    rows.push(["Sortino", fmtUnknownNumber(split.sortino, 2)]);
+    rows.push(["CVaR-99", fmtUnknownPct(split.cvar_99)]);
+    rows.push(["Top-5 Share", fmtUnknownPct(split.top5_pnl_share)]);
+  }
+  if (mc) {
+    const sufficient = mc.mc_sufficient === true;
+    rows.push(["MC DD95", sufficient ? fmtUnknownPct(mc.mc_dd95) : "—"]);
+    rows.push(["Ruin40", sufficient ? fmtUnknownPct(mc.mc_ruin_prob) : "—"]);
+    rows.push(["Quit DD", sufficient ? fmtUnknownPct(mc.quit_dd_limit) : "—"]);
+  }
+
+  const g7Class =
+    g7 === "PASS" ? "badge--green" : g7 === "FAIL" ? "badge--red" : "badge--amber";
+  return (
+    <div className="card">
+      <div className="card__title">
+        <span>Forensics &amp; Monte Carlo</span>{" "}
+        {g7 ? <span className={`badge ${g7Class}`}>G7_DSR {g7}</span> : null}
+      </div>
+      {rows.length ? (
+        <div className="table-scroll">
+          <table className="data-table">
+            <tbody>
+              {rows.map(([label, value]) => (
+                <tr key={label}>
+                  <th scope="row">{label}</th>
+                  <td>{value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {mc && mc.mc_sufficient !== true ? (
+        <div className="muted" style={{ marginTop: 8 }}>
+          Monte Carlo insufficient
+        </div>
+      ) : null}
+      {warnings !== null ? (
+        <div style={{ marginTop: 8 }}>
+          <span className="muted">Overfit warnings: </span>
+          {warnings.length ? (
+            warnings.map((warning) => (
+              <span key={warning} className="badge badge--red" style={{ marginRight: 4 }}>
+                {warning}
+              </span>
+            ))
+          ) : (
+            <span className="badge badge--green">none</span>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function CompactScorecard({ summary }: { summary: Record<string, unknown> }) {
   const splits = (summary.splits ?? {}) as Record<string, Record<string, number>>;
   const regimes = (summary.oos_regimes ?? {}) as Record<
@@ -457,6 +571,7 @@ function FactorBoard({ active }: { active: boolean }) {
                   <th>IS IC</th>
                   <th>OOS IC</th>
                   <th>OOS t_eff</th>
+                  <th>OOS q (FDR)</th>
                   <th>OOS Q5-Q1 (bps)</th>
                   <th>Verdict</th>
                 </tr>
@@ -470,6 +585,7 @@ function FactorBoard({ active }: { active: boolean }) {
                     <td>{fmtNum(r.is_ic)}</td>
                     <td>{fmtNum(r.oos_ic)}</td>
                     <td>{fmtNum(r.oos_t_eff, 2)}</td>
+                    <td>{fmtNum(r.oos_q)}</td>
                     <td>{fmtNum(r.oos_q5_q1_bps, 1)}</td>
                     <td>
                       <span className={`badge ${VERDICT_CLASS[r.verdict] ?? ""}`}>
@@ -744,6 +860,10 @@ export function Backtest() {
                   value={usdCents(Number(s!.total_fees_paid))}
                 />
               </div>
+
+              {result.compact_summary ? (
+                <ForensicsMonteCarloCard summary={result.compact_summary} />
+              ) : null}
 
               <div className="card">
                 <div className="card__title">Equity vs benchmark</div>

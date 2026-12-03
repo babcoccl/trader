@@ -423,6 +423,8 @@ export interface FactorScoreRow {
   oos_q5_q1_bps: number | null;
   full_ic: number | null;
   verdict: string;
+  oos_p?: number | null;
+  oos_q?: number | null;
 }
 
 export interface FactorBoardResult {

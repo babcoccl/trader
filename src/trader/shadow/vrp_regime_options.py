@@ -388,6 +388,11 @@ def run(
         )
         or 0
     )
+    # Mark-time drawdown uses the final nav (post entry/exit fees) so the
+    # digest quit alert reflects same-day fee-driven breaches; the entry
+    # guard above intentionally uses the pre-entry drawdown.
+    max_eq_mark = max(_peak_equity(session), nav)
+    dd_mark = (nav / max_eq_mark) - 1.0 if max_eq_mark > 0.0 else 0.0
     mark = ShadowMark(
         sleeve=NAME,
         day=today.date(),
@@ -402,9 +407,9 @@ def run(
             "regime": reg.trend,
             "dvol": dvol_close,
             "dvol_pct": dvol_pct,
-            "drawdown_from_peak": dd,
+            "drawdown_from_peak": dd_mark,
             "quit_dd_limit": QUIT_DD_LIMIT,
-            "quit_dd_breached": quit_dd_breached,
+            "quit_dd_breached": bool(dd_mark <= QUIT_DD_LIMIT) or quit_dd_breached,
         },
     )
     session.add(mark)

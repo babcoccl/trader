@@ -241,5 +241,6 @@ def test_end_to_end() -> None:
         "G4_ADV1_SURVIVAL",
         "G5_CADENCE",
         "G6_PLACEBO",
+        "G7_DSR",
     }
     assert "combined_core" in c

@@ -360,6 +360,9 @@ class BacktestParams(BaseModel):
     combine_core: bool = False
     core_weight: float = Field(default=0.80, gt=0.0, lt=1.0)
     include_series: bool = True
+    # Number of trials the strategy was selected over, for the Deflated
+    # Sharpe Ratio multiple-testing correction (backtest statistics only).
+    n_trials: int = Field(default=60, ge=1)
 
     @field_validator("start_date", "end_date")
     @classmethod
@@ -475,6 +478,8 @@ class FactorScoreRow(BaseModel):
     oos_q5_q1_bps: float | None
     full_ic: float | None
     verdict: str
+    oos_p: float | None = None
+    oos_q: float | None = None
 
 
 class FactorBoardResult(BaseModel):

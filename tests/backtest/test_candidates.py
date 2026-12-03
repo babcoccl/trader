@@ -157,6 +157,7 @@ def test_each_candidate_preset_runs(sleeve: str) -> None:
         "G4_ADV1_SURVIVAL",
         "G5_CADENCE",
         "G6_PLACEBO",
+        "G7_DSR",
     }
 
 

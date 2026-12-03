@@ -460,3 +460,126 @@ def test_reconcile_model_vs_chain_degenerate_cycle_corr_is_zero() -> None:
         _options_meta(idx), _options_meta(idx), {}
     )
     assert no_shared["cycle_return_corr"] == 0.0
+
+
+def test_select_chain_legs_returns_none_when_role_side_absent() -> None:
+    day = pd.Timestamp("2024-01-02")
+    chain = _selection_day_chain(day, pd.Timestamp("2024-01-09"))
+    puts_only = chain[chain["side"] == "put"]
+
+    assert (
+        options_chain.select_chain_legs(
+            puts_only,
+            structure="iron_condor",
+            dte_days=7,
+            short_delta=0.20,
+            wing_delta=0.10,
+        )
+        is None
+    )
+
+
+def test_select_chain_legs_rejects_inverted_iron_condor_wings() -> None:
+    day = pd.Timestamp("2024-01-02")
+    expiry = pd.Timestamp("2024-01-09")
+    inverted_put = _selection_day_chain(
+        day,
+        expiry,
+        put_quotes=((90.0, 0.20), (95.0, 0.10)),
+    )
+    inverted_call = _selection_day_chain(
+        day,
+        expiry,
+        call_quotes=((110.0, 0.20), (105.0, 0.10)),
+    )
+
+    for chain in (inverted_put, inverted_call):
+        assert (
+            options_chain.select_chain_legs(
+                chain,
+                structure="iron_condor",
+                dte_days=7,
+                short_delta=0.20,
+                wing_delta=0.10,
+            )
+            is None
+        )
+
+
+def _repeat_put_credit_chain(
+    dates: pd.DatetimeIndex, expiry: pd.Timestamp
+) -> pd.DataFrame:
+    rows = []
+    for day in dates:
+        rows.extend(
+            [
+                _selection_quote(day, expiry, "put", 95.0, 0.20, bid=1.0),
+                _selection_quote(day, expiry, "put", 90.0, 0.10, bid=0.5),
+            ]
+        )
+    return pd.DataFrame(rows)
+
+
+def test_real_chain_marks_quotes_in_cycle_and_settles_at_expiry() -> None:
+    dates = pd.date_range("2024-01-01", periods=8, freq="D")
+    expiry = pd.Timestamp("2024-01-08")
+    chain = _repeat_put_credit_chain(dates, expiry)
+    sig = pd.Series(True, index=pd.date_range("2023-12-31", periods=2, freq="D"))
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain,
+        sig,
+        structure="put_credit",
+        dte_days=7,
+        take_profit_pct=0.0,
+        commission_per_contract=0.0,
+    )
+
+    assert diag["cycles_opened"] == 1.0
+    closing = [t for t in meta.result.trades if t["closing"]]
+    assert len(closing) == 1
+    assert closing[0]["date"] == expiry
+    assert dates[1] in meta.result.nav_equity.index
+    assert meta.result.nav_equity.notna().all()
+
+
+def test_real_chain_counts_unselectable_quote_as_missing() -> None:
+    day = pd.Timestamp("2024-01-02")
+    expiry = pd.Timestamp("2024-01-09")
+    chain = pd.DataFrame([_selection_quote(day, expiry, "put", 95.0, 0.20, bid=1.0)])
+    sig = pd.Series([True, False], index=[day - pd.Timedelta(days=1), day])
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain, sig, structure="put_credit", commission_per_contract=0.0
+    )
+
+    assert diag["cycles_opened"] == 0.0
+    assert diag["cycles_skipped_missing_quote"] == 1.0
+    assert meta.result.trades == []
+
+
+def test_real_chain_debit_sizing_uses_debit_plus_commission_as_max_loss() -> None:
+    day = pd.Timestamp("2024-01-02")
+    expiry = pd.Timestamp("2024-01-09")
+    long_call = _selection_quote(day, expiry, "call", 105.0, 0.20, bid=2.0)
+    long_call["ask"] = 2.2
+    short_call = _selection_quote(day, expiry, "call", 110.0, 0.10, bid=1.0)
+    short_call["ask"] = 1.1
+    chain = pd.DataFrame([long_call, short_call])
+    sig = pd.Series([True, False], index=[day - pd.Timedelta(days=1), day])
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain,
+        sig,
+        structure="call_debit",
+        dte_days=7,
+        max_loss_pct=0.02,
+        commission_per_contract=0.65,
+        fill_slippage_frac=0.5,
+    )
+
+    assert diag["cycles_opened"] == 1.0
+    entry = meta.result.trades[0]
+    debit = 2.2 - 1.0
+    max_loss = debit + 2 * 0.65 / 100.0
+    assert entry["size"] == pytest.approx(0.02 / max_loss)

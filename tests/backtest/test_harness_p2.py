@@ -749,3 +749,197 @@ def test_combine_core_degenerate_inputs_return_none(
     later = pd.DataFrame({"BTC-USD": 100.0, "ETH-USD": 50.0}, index=later_idx)
     monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (later, later))
     assert service._combine_core(_params(), result, {}) is None
+
+
+def test_candidate_reports_missing_intraday_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(service, "load_intraday", lambda *a, **k: None)
+    missing = service.execute_backtest(
+        _params(
+            strategy_sleeve="intraday_session_flow",
+            start_date="2024-01-01",
+            end_date="2024-01-30",
+        )
+    )
+    assert missing.compact_summary["data_status"] == "missing"
+    assert "intraday" in missing.compact_summary["message"]
+
+
+def test_compact_skips_price_column_absent_from_result_weights() -> None:
+    idx = pd.date_range("2022-01-01", periods=60, freq="D")
+    closes = pd.DataFrame({"BTC-USD": 100.0, "ETH-USD": 50.0}, index=idx)
+    result = engine.BacktestResult(
+        equity=pd.Series(1.0, index=idx),
+        weights=pd.DataFrame({"BTC-USD": 0.0}, index=idx),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+        trades=[],
+    )
+
+    compact = service._compact(
+        _params(strategy_sleeve="regime_composite"),
+        result,
+        opens=closes,
+        closes=closes,
+        combined=None,
+        tier="adv2_spot",
+        data_status="ok",
+    )
+
+    assert compact["asset_contrib"] == {"BTC": 0.0}
+
+
+def test_session_flow_placebo_is_info_with_insufficient_oos_bars() -> None:
+    idx = pd.date_range("2022-01-03 13:00", periods=10, freq="h")
+    close = pd.Series(100.0, index=idx)
+    frame = pd.DataFrame({"open": close, "high": close, "low": close, "close": close})
+    weights = pd.DataFrame({"BTC-USD": 0.5}, index=idx)
+    result = engine.BacktestResult(
+        equity=pd.Series(1.0, index=idx),
+        weights=weights,
+        turnover=pd.Series(0.0, index=idx),
+        exposure=weights["BTC-USD"],
+        trades=[],
+        held_weights=weights,
+    )
+
+    compact = service._compact(
+        _params(strategy_sleeve="intraday_session_flow"),
+        result,
+        opens=None,
+        closes=None,
+        combined=None,
+        tier="adv2_spot",
+        data_status="ok",
+        intraday_bars={"BTC-USD": frame},
+    )
+
+    assert compact["gates"]["G6_PLACEBO"] == "INFO"
+
+
+def _core_blend_inputs(
+    idx: pd.DatetimeIndex, equity_values: float = 1.0
+) -> engine.BacktestResult:
+    return engine.BacktestResult(
+        equity=pd.Series(equity_values, index=idx),
+        weights=pd.DataFrame({"BTC-USD": 0.0}, index=idx),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+        trades=[],
+    )
+
+
+def test_combine_core_empty_or_unaligned_curves_return_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idx = pd.date_range("2021-01-01", periods=10, freq="D")
+    opens = pd.DataFrame({"BTC-USD": 100.0, "ETH-USD": 50.0}, index=idx)
+    closes = opens.copy()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    monkeypatch.setattr(
+        service,
+        "_candidate_weights",
+        lambda *a, **k: (pd.DataFrame(0.0, index=idx, columns=closes.columns), None),
+    )
+
+    pre_oos = service._combine_core(_params(), _core_blend_inputs(idx), {})
+    assert pre_oos is None
+
+    idx_oos = pd.date_range("2021-12-20", periods=30, freq="D")
+    opens_oos = pd.DataFrame({"BTC-USD": 100.0, "ETH-USD": 50.0}, index=idx_oos)
+    monkeypatch.setattr(
+        engine, "load_fixture", lambda *a, **k: (opens_oos, opens_oos.copy())
+    )
+    monkeypatch.setattr(
+        service,
+        "_candidate_weights",
+        lambda *a, **k: (
+            pd.DataFrame(0.0, index=idx_oos, columns=opens_oos.columns),
+            None,
+        ),
+    )
+    nan_result = _core_blend_inputs(idx_oos, float("nan"))
+    assert service._combine_core(_params(), nan_result, {}) is None
+
+    empty_idx = pd.DatetimeIndex([], freq="D")
+    empty_core = engine.BacktestResult(
+        equity=pd.Series(dtype=float, index=empty_idx),
+        weights=pd.DataFrame(),
+        turnover=pd.Series(dtype=float),
+        exposure=pd.Series(dtype=float),
+        trades=[],
+    )
+    monkeypatch.setattr(engine, "run_weights", lambda *a, **k: empty_core)
+    assert service._combine_core(_params(), _core_blend_inputs(idx_oos), {}) is None
+
+
+def test_options_compact_allocates_residual_and_flags_high_is_sharpe() -> None:
+    idx = pd.date_range("2024-01-01", periods=40, freq="D")
+    equity = pd.Series([1.0 + 0.1 * i / 39 for i in range(40)], index=idx)
+    weights = pd.DataFrame({"BTC-USD": 0.0, "ETH-USD": 0.0}, index=idx)
+    weights.iloc[-1] = [0.5, 0.0]
+    trades = [
+        {
+            "date": idx[0],
+            "symbol": "BTC-USD",
+            "side": "SELL",
+            "size": 1.0,
+            "price": 100.0,
+            "pnl": 0.02,
+            "fee": 0.0,
+            "closing": True,
+        },
+        {
+            "date": idx[0],
+            "symbol": "ETH-USD",
+            "side": "SELL",
+            "size": 1.0,
+            "price": 50.0,
+            "pnl": -0.02,
+            "fee": 0.0,
+            "closing": True,
+        },
+    ]
+    result = engine.BacktestResult(
+        equity=equity,
+        weights=weights,
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+        trades=trades,
+        nav_equity=equity,
+    )
+    split = {
+        "cagr": 0.0,
+        "sharpe": 4.0,
+        "max_dd": 0.0,
+        "top5_pnl_share": 0.0,
+        "trades_per_mo": 0.0,
+    }
+    payload = {
+        "splits": {
+            "is_2021_2023": split.copy(),
+            "oos_2024_plus": split.copy(),
+            "full": split.copy(),
+        },
+        "metrics": {
+            "stress_2x_oos_cagr": 0.0,
+            "p_gate": 1.0,
+            "unconditional_oos_calmar": 0.0,
+        },
+        "gated_oos_calmar": 0.0,
+    }
+
+    compact = service._compact(
+        _params(strategy_sleeve="vol_vrp_condor"),
+        result,
+        opens=None,
+        closes=None,
+        combined=None,
+        tier="adv2_spot",
+        data_status="ok",
+        options_payload=payload,
+    )
+
+    assert compact["asset_contrib"] == {"BTC": 1.2, "ETH": -0.2}
+    assert "IS_SHARPE_GT_3" in compact["overfit_warnings"]

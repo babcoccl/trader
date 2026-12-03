@@ -46,6 +46,9 @@ def test_fee_tiers_math() -> None:
     legacy = tier_cost_model("legacy_45", "taker", slippage_bps=0.0)
     assert legacy == CostModel(0.0045, 0.0045, 0.0)
 
+    with pytest.raises(ValueError, match="unknown fee_tier"):
+        tier_cost_model("not_a_tier", "maker")
+
 
 def test_intraday_fill_trade_through() -> None:
     """Maker limit fills only when the bar trades through the limit."""

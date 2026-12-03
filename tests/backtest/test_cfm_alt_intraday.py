@@ -110,6 +110,30 @@ def test_load_intraday_merges_alts_and_isolates_custom_path(
     assert set(isolated.keys()) == {"DOGE-USD"}
 
 
+def test_load_intraday_falls_back_to_alts_only_for_default_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_main = tmp_path / "btc_eth_intraday_1h.csv"
+    alt_csv = tmp_path / "cfm_alt_intraday_1h.csv"
+    pd.DataFrame(
+        {
+            "timestamp": ["2024-01-01 00:00:00"],
+            "SOL-USD_open": [100.0],
+            "SOL-USD_high": [101.0],
+            "SOL-USD_low": [99.0],
+            "SOL-USD_close": [100.5],
+        }
+    ).to_csv(alt_csv, index=False)
+    monkeypatch.setattr(service, "INTRADAY_CSV", missing_main)
+    monkeypatch.setattr(service, "ALT_INTRADAY_CSV", alt_csv)
+
+    fallback = service.load_intraday(service.INTRADAY_CSV)
+    assert fallback is not None
+    assert set(fallback.keys()) == {"SOL-USD"}
+
+    assert service.load_intraday(tmp_path / "other_missing.csv") is None
+
+
 def test_execute_backtest_sol_usd_not_missing() -> None:
     intraday = service.load_intraday()
     if intraday is None or "SOL-USD" not in intraday or service.load_funding() is None:

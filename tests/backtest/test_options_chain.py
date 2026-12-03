@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from trader.backtest import options_chain, options_engine
+from trader.backtest import engine, options_chain, options_engine
 from trader.backtest.costs import OptionsCostModel
 from trader.backtest.options_pricing import (
     DEFAULT_SURFACE,
@@ -196,3 +196,267 @@ def test_real_chain_strict_causality() -> None:
         meta_a.result.nav_equity.loc[:cut],
         meta_b.result.nav_equity.loc[:cut],
     )
+
+
+def _selection_quote(
+    day: pd.Timestamp,
+    expiry: pd.Timestamp,
+    side: str,
+    strike: float,
+    delta: float,
+    bid: float = 1.0,
+) -> dict[str, object]:
+    return {
+        "date": day,
+        "expiry": expiry,
+        "side": side,
+        "strike": strike,
+        "bid": bid,
+        "ask": bid + 0.2,
+        "delta": delta,
+        "iv": 0.5,
+        "spot": 100.0,
+    }
+
+
+def _selection_day_chain(
+    day: pd.Timestamp,
+    expiry: pd.Timestamp,
+    *,
+    put_quotes: tuple[tuple[float, float], ...] = ((95.0, 0.20), (90.0, 0.10)),
+    call_quotes: tuple[tuple[float, float], ...] = ((105.0, 0.20), (110.0, 0.10)),
+) -> pd.DataFrame:
+    rows = [
+        _selection_quote(day, expiry, "put", strike, delta)
+        for strike, delta in put_quotes
+    ]
+    rows += [
+        _selection_quote(day, expiry, "call", strike, delta)
+        for strike, delta in call_quotes
+    ]
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize(
+    ("structure", "leg_count"),
+    [
+        ("iron_condor", 4),
+        ("put_credit", 2),
+        ("call_credit", 2),
+        ("call_debit", 2),
+        ("put_debit", 2),
+        ("long_strangle", 2),
+    ],
+)
+def test_select_chain_legs_supports_every_structure(
+    structure: options_engine.Structure, leg_count: int
+) -> None:
+    day = pd.Timestamp("2024-01-02")
+    expiry = pd.Timestamp("2024-01-09")
+    chain = _selection_day_chain(day, expiry)
+
+    selected = options_chain.select_chain_legs(
+        chain,
+        structure=structure,
+        dte_days=7,
+        short_delta=0.20,
+        wing_delta=0.10,
+    )
+
+    assert selected is not None
+    chosen_expiry, legs = selected
+    assert chosen_expiry == expiry
+    assert len(legs) == leg_count
+
+
+def test_select_chain_legs_expiry_fallback_and_empty_inputs() -> None:
+    day = pd.Timestamp("2024-01-02")
+    expiry = day + pd.Timedelta(days=10)
+    chain = _selection_day_chain(day, expiry)
+
+    selected = options_chain.select_chain_legs(
+        chain,
+        structure="iron_condor",
+        dte_days=7,
+        short_delta=0.20,
+        wing_delta=0.10,
+        dte_tolerance=1,
+    )
+    assert selected is not None
+    assert selected[0] == expiry
+
+    empty = chain.iloc[:0]
+    assert (
+        options_chain.select_chain_legs(
+            empty,
+            structure="iron_condor",
+            dte_days=7,
+            short_delta=0.20,
+            wing_delta=0.10,
+        )
+        is None
+    )
+
+    same_day = _selection_day_chain(day, day)
+    assert (
+        options_chain.select_chain_legs(
+            same_day,
+            structure="iron_condor",
+            dte_days=7,
+            short_delta=0.20,
+            wing_delta=0.10,
+        )
+        is None
+    )
+
+    too_near = _selection_day_chain(day, day + pd.Timedelta(days=5))
+    assert (
+        options_chain.select_chain_legs(
+            too_near,
+            structure="iron_condor",
+            dte_days=7,
+            short_delta=0.20,
+            wing_delta=0.10,
+            dte_tolerance=1,
+        )
+        is None
+    )
+
+
+def test_select_chain_legs_requires_each_quote_side() -> None:
+    day = pd.Timestamp("2024-01-02")
+    chain = _selection_day_chain(day, pd.Timestamp("2024-01-09"))
+    missing_call_wing = chain[~((chain["side"] == "call") & (chain["delta"] == 0.10))]
+
+    assert (
+        options_chain.select_chain_legs(
+            missing_call_wing,
+            structure="iron_condor",
+            dte_days=7,
+            short_delta=0.20,
+            wing_delta=0.10,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "structure", ["put_credit", "call_credit", "call_debit", "put_debit"]
+)
+def test_select_chain_legs_rejects_inverted_vertical_strikes(
+    structure: options_engine.Structure,
+) -> None:
+    day = pd.Timestamp("2024-01-02")
+    chain = _selection_day_chain(
+        day,
+        pd.Timestamp("2024-01-09"),
+        put_quotes=((90.0, 0.20), (95.0, 0.10)),
+        call_quotes=((110.0, 0.20), (105.0, 0.10)),
+    )
+
+    assert (
+        options_chain.select_chain_legs(
+            chain,
+            structure=structure,
+            dte_days=7,
+            short_delta=0.20,
+            wing_delta=0.10,
+        )
+        is None
+    )
+
+
+def test_select_chain_legs_avoids_zero_bid_short_quote() -> None:
+    day = pd.Timestamp("2024-01-02")
+    expiry = pd.Timestamp("2024-01-09")
+    chain = _selection_day_chain(day, expiry, put_quotes=((90.0, 0.10),))
+    zero_bid = _selection_quote(day, expiry, "put", 96.0, 0.20, bid=0.0)
+    positive_bid = _selection_quote(day, expiry, "put", 94.0, 0.19, bid=1.0)
+    chain = pd.concat(
+        [chain, pd.DataFrame([zero_bid, positive_bid])], ignore_index=True
+    )
+
+    selected = options_chain.select_chain_legs(
+        chain,
+        structure="put_credit",
+        dte_days=7,
+        short_delta=0.20,
+        wing_delta=0.10,
+    )
+
+    assert selected is not None
+    assert float(selected[1][0]["strike"]) == 94.0
+
+
+def test_load_chain_requires_required_columns(tmp_path: Path) -> None:
+    path = tmp_path / "chain.csv"
+    pd.DataFrame({"date": ["2024-01-02"]}).to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match="missing required columns"):
+        options_chain.load_chain(path)
+
+
+def test_run_real_chain_options_rejects_empty_or_out_of_window_chain() -> None:
+    empty = pd.DataFrame(columns=options_chain.REQUIRED_COLUMNS)
+    signal = pd.Series(True, index=pd.date_range("2024-01-01", periods=3, freq="D"))
+    with pytest.raises(ValueError, match="option chain is empty"):
+        options_chain.run_real_chain_options(empty, signal)
+
+    day = pd.Timestamp("2024-01-02")
+    chain = _selection_day_chain(day, pd.Timestamp("2024-01-09"))
+    with pytest.raises(ValueError, match="no chain dates in requested window"):
+        options_chain.run_real_chain_options(
+            chain, signal, start="2024-01-03", end="2024-01-04"
+        )
+
+
+def _options_meta(
+    index: pd.DatetimeIndex,
+    *,
+    with_nav: bool = True,
+    cycle_returns: pd.Series | None = None,
+) -> options_engine.OptionsRunMeta:
+    equity = pd.Series(1.0, index=index, dtype=float)
+    result = engine.BacktestResult(
+        equity=equity,
+        weights=pd.DataFrame(index=index),
+        turnover=pd.Series(0.0, index=index),
+        exposure=pd.Series(0.0, index=index),
+        nav_equity=equity if with_nav else None,
+    )
+    return options_engine.OptionsRunMeta(
+        result=result,
+        entry_mask=pd.Series(False, index=index),
+        cycle_returns=(
+            pd.Series(dtype=float) if cycle_returns is None else cycle_returns
+        ),
+        assignments=0,
+    )
+
+
+def test_reconcile_model_vs_chain_validates_nav_and_overlap() -> None:
+    idx = pd.date_range("2024-01-01", periods=3, freq="D")
+    meta = _options_meta(idx)
+    no_nav = _options_meta(idx, with_nav=False)
+
+    with pytest.raises(ValueError, match="must carry nav_equity"):
+        options_chain.reconcile_model_vs_chain(no_nav, meta, {})
+
+    other_idx = pd.date_range("2024-02-01", periods=3, freq="D")
+    with pytest.raises(ValueError, match="insufficient overlapping dates"):
+        options_chain.reconcile_model_vs_chain(meta, _options_meta(other_idx), {})
+
+
+def test_reconcile_model_vs_chain_degenerate_cycle_corr_is_zero() -> None:
+    idx = pd.date_range("2024-01-01", periods=4, freq="D")
+    constant_cycles = pd.Series([0.0, 0.0], index=idx[:2])
+    chain_meta = _options_meta(idx, cycle_returns=constant_cycles)
+    model_meta = _options_meta(idx, cycle_returns=constant_cycles)
+
+    rec = options_chain.reconcile_model_vs_chain(chain_meta, model_meta, {})
+    assert rec["cycle_return_corr"] == 0.0
+
+    no_shared = options_chain.reconcile_model_vs_chain(
+        _options_meta(idx), _options_meta(idx), {}
+    )
+    assert no_shared["cycle_return_corr"] == 0.0

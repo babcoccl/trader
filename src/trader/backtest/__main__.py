@@ -99,6 +99,16 @@ def main() -> None:
         help="column pair '<col_a>,<col_b>' for --stationarity-check "
         "(default: BTC-USD_close,ETH-USD_close; spread is log(col_b/col_a))",
     )
+    parser.add_argument(
+        "--portfolio-sleeves",
+        help="comma-separated candidate preset names for the multi-sleeve "
+        "portfolio allocator (e.g. regime_composite,vol_vrp_condor)",
+    )
+    parser.add_argument(
+        "--portfolio-weights",
+        help="comma-separated floats aligned with --portfolio-sleeves "
+        "(default: equal weight)",
+    )
     args = parser.parse_args()
 
     if args.stationarity_check:
@@ -255,6 +265,113 @@ def main() -> None:
     start = args.start if args.start is not None else "2018-04-01"
     end = args.end if args.end is not None else "2026-11-19"
     sleeve = args.strategy or args.preset
+
+    if args.portfolio_sleeves:
+        import pandas as pd
+
+        from trader.backtest.portfolio import evaluate_portfolio
+
+        sleeve_names = [
+            s.strip() for s in args.portfolio_sleeves.split(",") if s.strip()
+        ]
+        unknown = [s for s in sleeve_names if s not in CANDIDATE_PRESETS]
+        if unknown:
+            print(
+                f"unknown portfolio sleeves {unknown}; "
+                f"choose from {sorted(CANDIDATE_PRESETS)}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        weight_list = (
+            [float(w) for w in args.portfolio_weights.split(",")]
+            if args.portfolio_weights
+            else None
+        )
+        if weight_list is not None and len(weight_list) != len(sleeve_names):
+            print(
+                "--portfolio-weights must align one-to-one with --portfolio-sleeves",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+
+        sleeve_equities: dict[str, pd.Series] = {}
+        for name in sleeve_names:
+            sleeve_params = BacktestParams(
+                strategy_sleeve=name,
+                asset_universe=(
+                    [
+                        f"{a.strip().upper()}-USD"
+                        for a in args.assets.split(",")
+                        if a.strip()
+                    ]
+                    if args.assets
+                    else []
+                )
+                or ["BTC-USD", "ETH-USD"],
+                start_date=start,
+                end_date=end,
+                starting_capital=args.capital,
+                fee_tier=args.fee_tier,
+                **({"execution_mode": args.exec_mode} if args.exec_mode else {}),
+                params=json.loads(args.params) if args.params else {},
+                n_trials=args.n_trials,
+            )
+            sleeve_result = service.execute_backtest(sleeve_params)
+            points = sleeve_result.timeseries_data
+            sleeve_equities[name] = pd.Series(
+                [float(pt.equity) for pt in points],
+                index=pd.DatetimeIndex([pd.Timestamp(pt.timestamp) for pt in points]),
+                name=name,
+            )
+
+        weights = (
+            dict(zip(sleeve_names, weight_list, strict=True))
+            if weight_list is not None
+            else None
+        )
+        portfolio = evaluate_portfolio(weights=weights, sleeve_equities=sleeve_equities)
+        if args.format == "json":
+            print(json.dumps(portfolio, default=str, indent=2, allow_nan=False))
+        else:
+            port = portfolio["portfolio"]
+            print(
+                f"portfolio ({', '.join(portfolio['sleeves'])}) "
+                f"{portfolio['start']} -> {portfolio['end']} "
+                f"({portfolio['n_days']}d)  "
+                f"cagr {port['cagr'] * 100:.1f}%  maxdd {port['max_dd'] * 100:.1f}%  "
+                f"sharpe {port['sharpe']:.2f}  sortino {port['sortino']:.2f}  "
+                f"calmar {port['calmar']:.2f}  dsr {port['dsr']:.2f}"
+            )
+            print(
+                "weights: "
+                + ", ".join(
+                    f"{n}={portfolio['weights'][n]:.2f}" for n in portfolio["sleeves"]
+                )
+            )
+            if portfolio["high_corr_pairs"]:
+                for pair in portfolio["high_corr_pairs"]:
+                    print(
+                        f"HIGH-CORR WARNING: {pair['a']} vs {pair['b']} "
+                        f"corr {pair['corr']:+.2f}"
+                    )
+            else:
+                print("correlation audit: no pairs above threshold")
+            for name in portfolio["sleeves"]:
+                kelly = portfolio["per_sleeve"][name]["kelly"]
+                print(
+                    f"  {name}: half-kelly {kelly['half_kelly']:.3f} "
+                    f"shock-cap {kelly['shock_cap']:.3f} "
+                    f"recommended {kelly['recommended_weight']:.3f}"
+                )
+            cone = portfolio["incubation_cone"]
+            print(f"incubation cone (dd95 {cone['cone_dd95']:.1%}):")
+            for cp in cone["checkpoints"]:
+                print(
+                    f"  day {int(cp['day']):>3}: p05 {cp['p05']:+.1%} "
+                    f"p25 {cp['p25']:+.1%} p50 {cp['p50']:+.1%} "
+                    f"p75 {cp['p75']:+.1%} p95 {cp['p95']:+.1%}"
+                )
+        return
 
     if args.sweep_all:
         sweep = _run_sweep(

@@ -52,7 +52,6 @@ from trader.execution.base import SymbolRules
 from trader.ledger.models import Fill, Order
 
 BASE_URL = "https://www.bitstamp.net/api/v2"
-HOST = "www.bitstamp.net"
 CONTENT_TYPE = "application/x-www-form-urlencoded"
 _OPEN_STATUSES = ("new", "open", "partially_filled")
 _MOC_RETRIES = 3

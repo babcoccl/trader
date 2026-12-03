@@ -256,6 +256,6 @@ def test_shadow_api_route_lists_vrp_condor_without_keyerror() -> None:
     sess.scalars.return_value = []
     out = shadow_route.shadow(session=sess)
     names = [s.name for s in out.sleeves]
-    assert names == ["dip", "funding", "vrp_condor", "grid"]
+    assert names == ["dip", "funding", "vrp_condor", "vrp_regime_options", "grid"]
     vrp = next(s for s in out.sleeves if s.name == "vrp_condor")
     assert "VRP iron condor" in vrp.title

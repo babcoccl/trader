@@ -67,6 +67,15 @@ SLEEVES: tuple[SleeveSpec, ...] = (
         False,
         0.05,
     ),
+    # Spec P4.2b: shadow mode — regime-matched VRP options, never trades.
+    SleeveSpec(
+        "vrp_regime_options",
+        "IBIT/BTC regime-matched VRP options (put credit up, condor mixed)",
+        "shadow",
+        frozenset({"uptrend", "mixed"}),
+        False,
+        0.05,
+    ),
 )
 
 

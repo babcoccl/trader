@@ -999,11 +999,12 @@ def test_shadow(seeded) -> None:
     with Session(engine) as s:
         _seed_shadow(s)
     body = client.get("/api/shadow").json()
-    # Funding joined in G4, vrp_condor in P3.3, and grid in G5.
+    # Funding joined in G4, vrp_condor in P3.3, grid in G5, vrp_regime_options in P4.2b.
     assert [s["name"] for s in body["sleeves"]] == [
         "dip",
         "funding",
         "vrp_condor",
+        "vrp_regime_options",
         "grid",
     ]
     slv = body["sleeves"][0]

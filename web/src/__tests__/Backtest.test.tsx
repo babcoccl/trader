@@ -81,20 +81,61 @@ const MOCK_COMPACT_RESULT: BacktestResult = {
         max_dd: -0.12,
         trades_per_mo: 3.2,
         win_rate: 0.52,
+        sortino: 0.71,
+        cvar_99: -0.023,
+        top5_pnl_share: 0.42,
       },
     },
     oos_regimes: {
       downtrend: { days_pct: 0.4, contrib_cagr: 0.05, trades: 10, net_pnl_pct: 0.08 },
     },
+    dsr: {
+      dsr: 0.973,
+      sr_hat: 0.08,
+      sr_star: 0.05,
+      skewness: -0.2,
+      excess_kurtosis: 1.1,
+      n_obs: 720,
+      n_trials: 12,
+    },
+    monte_carlo: {
+      mc_sufficient: true,
+      mc_median_ret: 0.11,
+      mc_median_dd: -0.14,
+      mc_dd95: -0.281,
+      mc_ruin_prob: 0.064,
+      mc_ret_dd: 0.79,
+      quit_dd_limit: -0.18,
+    },
+    overfit_warnings: ["HIGH_CONCENTRATION_TOP5"],
     gates: {
       G1_OOS_SHARPE: "FAIL",
       G2_NON_UPTREND: "PASS",
       G3_DD_LIMIT: "PASS",
       G4_ADV1_SURVIVAL: "PASS",
       G5_CADENCE: "PASS",
+      G7_DSR: "PASS",
     },
   },
   compact_report: "# funding_downtrend @ adv2_spot (maker)\nsummary",
+};
+
+const MOCK_LEGACY_COMPACT_RESULT: BacktestResult = {
+  ...MOCK_RESULT,
+  compact_summary: {
+    strategy: "funding_downtrend",
+    data_status: "ok",
+    splits: {
+      oos_2022_plus: {
+        cagr: 0.067,
+        sharpe: 0.55,
+        max_dd: -0.12,
+        trades_per_mo: 3.2,
+        win_rate: 0.52,
+      },
+    },
+    gates: { G1_OOS_SHARPE: "FAIL" },
+  },
 };
 
 const MOCK_FACTOR_PRESETS: FactorPresets = {
@@ -131,6 +172,7 @@ const MOCK_FACTOR_RESULT: FactorBoardResult = {
       oos_q5_q1_bps: -10.2,
       full_ic: 0.0,
       verdict: "FAIL",
+      oos_q: 0.62,
     },
     {
       factor: "funding_level",
@@ -145,6 +187,7 @@ const MOCK_FACTOR_RESULT: FactorBoardResult = {
       oos_q5_q1_bps: 42.5,
       full_ic: 0.045,
       verdict: "PASS",
+      oos_q: 0.032,
     },
     {
       factor: "funding_level",
@@ -159,6 +202,7 @@ const MOCK_FACTOR_RESULT: FactorBoardResult = {
       oos_q5_q1_bps: 20.1,
       full_ic: 0.02,
       verdict: "WATCH",
+      oos_q: 0.18,
     },
     {
       factor: "funding_level",
@@ -173,6 +217,7 @@ const MOCK_FACTOR_RESULT: FactorBoardResult = {
       oos_q5_q1_bps: 51.0,
       full_ic: 0.05,
       verdict: "PASS",
+      oos_q: 0.021,
     },
   ],
   compact_report: "factor | asset | h |\nfunding_level | BTC | 5 |",
@@ -301,6 +346,41 @@ describe("Backtest", () => {
     expect(screen.getByText("Copy LLM Report")).toBeInTheDocument();
   });
 
+  it("renders forensics, Monte Carlo, warnings, and the G7_DSR badge", async () => {
+    vi.spyOn(api, "runBacktest").mockResolvedValue(MOCK_COMPACT_RESULT);
+    renderBacktest();
+
+    await userEvent.click(screen.getByRole("button", { name: "Run Backtest" }));
+
+    expect(await screen.findByText("Forensics & Monte Carlo")).toBeInTheDocument();
+    expect(screen.getAllByText("G7_DSR PASS").length).toBeGreaterThan(0);
+    expect(screen.getByText("DSR")).toBeInTheDocument();
+    expect(screen.getByText("0.973 (N=12)")).toBeInTheDocument();
+    expect(screen.getByText("Sortino")).toBeInTheDocument();
+    expect(screen.getByText("0.71")).toBeInTheDocument();
+    expect(screen.getByText("CVaR-99")).toBeInTheDocument();
+    expect(screen.getByText("-2.3%")).toBeInTheDocument();
+    expect(screen.getByText("Top-5 Share")).toBeInTheDocument();
+    expect(screen.getByText("42.0%")).toBeInTheDocument();
+    expect(screen.getByText("MC DD95")).toBeInTheDocument();
+    expect(screen.getByText("-28.1%")).toBeInTheDocument();
+    expect(screen.getByText("Ruin40")).toBeInTheDocument();
+    expect(screen.getByText("6.4%")).toBeInTheDocument();
+    expect(screen.getByText("Quit DD")).toBeInTheDocument();
+    expect(screen.getByText("-18.0%")).toBeInTheDocument();
+    expect(screen.getByText("HIGH_CONCENTRATION_TOP5")).toBeInTheDocument();
+  });
+
+  it("hides the forensics card for legacy compact summaries", async () => {
+    vi.spyOn(api, "runBacktest").mockResolvedValue(MOCK_LEGACY_COMPACT_RESULT);
+    renderBacktest();
+
+    await userEvent.click(screen.getByRole("button", { name: "Run Backtest" }));
+
+    expect(await screen.findByText("Compact scorecard")).toBeInTheDocument();
+    expect(screen.queryByText("Forensics & Monte Carlo")).not.toBeInTheDocument();
+  });
+
   it("copies the LLM report to the clipboard", async () => {
     vi.spyOn(api, "runBacktest").mockResolvedValue(MOCK_COMPACT_RESULT);
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -386,12 +466,13 @@ describe("Backtest", () => {
       .map((tr) =>
         Array.from(tr.querySelectorAll("td")).map((td) => td.textContent),
       );
-    expect(bodyRows.map((c) => [c[1], c[2], c[7]].join("|"))).toEqual([
-      "ETH|10d|PASS",
-      "BTC|5d|PASS",
-      "BTC|3d|WATCH",
-      "ETH|1d|FAIL",
+    expect(bodyRows.map((c) => [c[1], c[2], c[6], c[8]].join("|"))).toEqual([
+      "ETH|10d|0.021|PASS",
+      "BTC|5d|0.032|PASS",
+      "BTC|3d|0.180|WATCH",
+      "ETH|1d|0.620|FAIL",
     ]);
+    expect(screen.getByText("OOS q (FDR)")).toBeInTheDocument();
     expect(screen.getByText("OOS Q5-Q1 (bps)")).toBeInTheDocument();
 
     // Copy for LLM + raw report fallback.

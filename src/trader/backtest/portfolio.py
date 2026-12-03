@@ -144,8 +144,20 @@ def evaluate_portfolio(
     names = list(sleeve_equities)
     if not names:
         raise ValueError("evaluate_portfolio needs at least one sleeve")
-    frame = pd.DataFrame({k: v for k, v in sleeve_equities.items()}).sort_index()
-    frame = frame.ffill().dropna()
+    # Normalize every sleeve to one observation per calendar date: intraday
+    # sleeves emit multiple bars per date-only timestamp, which would make the
+    # outer alignment fail on duplicate labels.
+    normed: dict[str, pd.Series] = {}
+    for key, series in sleeve_equities.items():
+        s = series.copy()
+        s.index = pd.DatetimeIndex(s.index).normalize()
+        normed[key] = s.groupby(level=0).last()
+    # Restrict to the shared overlap [max_start, min_end] before ffill so a
+    # sleeve that ends early is not treated as flat beyond its coverage.
+    overlap_start = max(s.index.min() for s in normed.values())
+    overlap_end = min(s.index.max() for s in normed.values())
+    frame = pd.DataFrame(normed).sort_index().ffill()
+    frame = frame.loc[overlap_start:overlap_end].dropna()
     if frame.empty:
         raise ValueError("sleeves share no overlapping dates")
     rets = frame.pct_change().dropna()

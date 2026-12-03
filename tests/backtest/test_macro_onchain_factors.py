@@ -2,6 +2,7 @@
 
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +188,63 @@ def test_fetch_yahoo_close_mocked_http(monkeypatch: pytest.MonkeyPatch) -> None:
     payload["chart"]["result"][0]["indicators"]["quote"][0]["close"][3] = None
     out = fbd.fetch_yahoo_close("^VIX")
     assert out == {"2024-01-01": 20.0, "2024-01-02": 21.0, "2024-01-03": 22.0}
+
+
+def test_market_cap_fixed_years_deterministic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls: list[str] = []
+
+    def ts(year: int, month: int, day: int, hour: int = 0) -> int:
+        return int(datetime(year, month, day, hour, tzinfo=UTC).timestamp())
+
+    def fake_open(url: str) -> _Resp:
+        urls.append(url)
+        year = int(url.split("start=", 1)[1][:4]) if "start=" in url else 2024
+        values = [
+            {"x": ts(year, 1, 1), "y": 100.0 + year},
+            {"x": ts(year, 1, 1, 12), "y": 101.0 + year},
+            {"x": ts(year, 1, 2), "y": 102.0 + year},
+        ]
+        if year == 2024:
+            values.extend(
+                [
+                    {"x": ts(2024, 6, 3), "y": 999.0},
+                    {"x": ts(2024, 6, 4), "y": 1000.0},
+                ]
+            )
+        return _Resp({"values": values})
+
+    monkeypatch.setattr(fbd, "_open", fake_open)
+    monkeypatch.setattr(fbd.time, "sleep", lambda seconds: None)
+
+    class _FixedClock:
+        def __init__(self, day: int) -> None:
+            self._day = day
+
+        def now(self) -> datetime:
+            return datetime(2024, 6, self._day, tzinfo=UTC)
+
+    first = fbd.fetch_market_cap_chart(clock=_FixedClock(3))  # type: ignore[arg-type]
+    second = fbd.fetch_market_cap_chart(clock=_FixedClock(4))  # type: ignore[arg-type]
+    expected_urls = [
+        "https://api.blockchain.info/charts/market-cap"
+        f"?start={year}-01-01&timespan=367days&format=json&sampled=true"
+        for year in range(2017, 2025)
+    ]
+    assert urls[:8] == expected_urls
+    assert urls[8:] == expected_urls
+    assert "2024-06-03" not in first
+    assert second["2024-06-03"] == pytest.approx(999.0)
+    first_history = {d: v for d, v in first.items() if d < "2024-06-03"}
+    second_history = {d: v for d, v in second.items() if d < "2024-06-03"}
+    assert first_history == second_history
+
+    urls.clear()
+    fbd.fetch_blockchain_chart(
+        "miners-revenue", fbd.BLOCKCHAIN_CHARTS["btc_miners_revenue_usd"][1]
+    )
+    assert "sampled=false" in urls[0]
 
 
 EXTERNAL_FACTOR_NAMES = (

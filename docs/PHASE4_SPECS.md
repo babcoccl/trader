@@ -70,7 +70,8 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
 P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy psycopg in conftest) [Merged]
   │
   ├──► P4.1 (Tier 1 Factor Board: Bipower Jump-Vol, RVS, IBIT OPRA Skew/Slope & Macro-Event Veto) [Merged — bv_jump_ratio & rvs_20d KILLED]
-  │      └──► P4.2 (Regime-Matched IBIT VRP Options: uptrend=put_credit, mixed=iron_condor, zero new indicators) [NEXT]
+  │      └──► P4.2 (Regime-Matched IBIT VRP Options Preset: vol_vrp_regime_options) [Merged (#119) — 6/6 core gates PASS, WFE=0.95, plateau PASS]
+  │             └──► P4.2b (Shadow Sleeve #2: vrp_regime_options + Davey -8.6% quit-point monitor) [NEXT]
   │
   ├──► P4.3 + P4.3b (Tier 2 Futures Basis Fetcher + Factor Board) [Merged — P4.4 KILLED: post-ETF basis below T-bills]
   │
@@ -91,7 +92,8 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 | `P4.3` | `devin/p4.3-futures-basis-factors` | Devin Lite | ~180 LOC + tests | `P4.0b` | Merged (#116) |
 | `P4.3b` | `devin/p4.3b-basis-pagination-and-factor-polish` | Devin Lite | ~25 LOC + tests | `P4.3` | Merged (#117) |
 | `P4.5` | `devin/p4.5-onchain-macro-cusum-factors` | Devin Lite | ~195 LOC + tests | `P4.3b` | Merged (#118) |
-| `P4.2` | `devin/p4.2-regime-matched-vrp-options` | Devin Lite | ~145 LOC + tests | `P4.0h` | **Next** |
+| `P4.2` | `devin/p4.2-regime-matched-vrp-options` | Devin Lite | ~145 LOC + tests | `P4.0h` | Merged (#119) |
+| `P4.2b` | `devin/p4.2b-vrp-regime-shadow-sleeve` | Devin Lite | ~160 LOC + tests | `P4.2` | **Next** |
 
 *(After `P4.0b` merges, `P4.0c`, `P4.0d`, `P4.0e`, and `P4.0f` touch mostly disjoint modules and can be executed sequentially or carefully rebased in order `c → d → e → f`.)*
 
@@ -921,12 +923,70 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
   4. End-to-end `execute_backtest` on `vol_vrp_regime_options` (`asset_universe=["BTC-USD"]`, `combine_core=True`): asserts `data_status == "ok"`, `gates` contains `G1`–`G7_DSR`, `G1_OOS_SHARPE == "PASS"`, `G3_DD_LIMIT == "PASS"` (`oos_corr < 0.30` and `calmar_delta > 0`), `G4_ADV1_SURVIVAL == "PASS"`, `G6_PLACEBO == "PASS"` (`p_gate <= 0.05`), and `monte_carlo["mc_ruin_prob"] < 0.10`.
   5. Verify all existing `tests/backtest/test_vol_vrp_preset.py` and `tests/backtest/test_options_chain.py` tests remain 100% green unchanged.
 - **Done when:** All tests pass offline; CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
-- **Out of scope:** Wiring into `src/trader/shadow/` (deferred to a tiny `P4.2b` shadow-sleeve spec after `P4.2` merges and passes final plateau/WFA review) or editing any live trading module.
+- **Out of scope:** Wiring into `src/trader/shadow/` (deferred to `P4.2b` below) or editing any live trading module.
 
 ---
 
-## 4. Clean Extension Seams & Remaining Phase 4+ Roadmap
+### P4.2b Shadow Sleeve #2 (`vrp_regime_options`) & Davey `-8.6%` Quit-Point Monitor
 
-1. **`P4.2b` *(After `P4.2` merges)* — Shadow Sleeve #2 (`vrp_regime_options`) + Davey Incubation Cone:** promotes `vol_vrp_regime_options` into `src/trader/shadow/` (shadow-only, zero live orders, matching `P3.3`–`P3.4` isolation invariants) with the Davey `-8.6%` quit-point guardrail.
-2. **`P4.7` (Phase 6 Bridge — Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** now that all free tabular non-OHLC families (`P4.1`, `P4.3`, `P4.5`) have been empirically screened and killed, unstructured news/event risk (Ash Cole's 4-agent advisory desk + 7-field JSON briefs + procedural IC calibration) is the main remaining unexploited non-OHLC information edge.
-3. **`P4.8` (Optional Low-Priority Screen):** extreme-day `BITX`/`BITU` 15:45–16:00 ET forced rebalancing on non-PDT Coinbase CFM nano futures (only if raw bps clearly beats CFM taker fees).
+- **Goal:** Promote `vol_vrp_regime_options` (`uptrend` → 20Δ/10Δ `put_credit`, `mixed` → 20Δ/10Δ `iron_condor`, `downtrend` → cash) into `src/trader/shadow/` as **Shadow Sleeve #2 (`vrp_regime_options`)** running side-by-side alongside untouched `vrp_condor` (zero live orders, zero impact on paper/live execution), recording `ShadowTrade` and `ShadowMark` rows plus Davey's **`-8.6%` quit-point drawdown guard** in daily digest reporting so the required 8-week live shadow record (`docs/DECISIONS.md`) starts accruing immediately.
+- **Explicit Scope Carve-Out:** Unlike `P4.0a`–`P4.5`, this shadow-promotion spec is explicitly permitted to add `src/trader/shadow/vrp_regime_options.py` and register it in `src/trader/shadow/runner.py`, `src/trader/strategy/sleeves.py`, and `src/trader/ops/digest.py`. **Still strictly forbidden:** touching `src/trader/risk/`, `src/trader/plans/`, `src/trader/execution/`, `src/trader/engine/`, or `src/trader/ledger/models.py`. Never create `Plan`, `Order`, or `Fill` rows.
+- **Depends on:** `P4.2`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.2b-vrp-regime-shadow-sleeve`.
+- **Read budget:**
+  - Read `src/trader/shadow/vrp_condor.py` (443 lines — exact template & reusable helpers).
+  - Read `src/trader/shadow/runner.py` (74 lines).
+  - Read `src/trader/strategy/sleeves.py` lines 55–80 (`vrp_condor` `SleeveSpec`).
+  - Read `src/trader/ops/digest.py` lines 40–105 and 385–435 (`_vrp_condor_summary` & rendering).
+- **Files:**
+  - `src/trader/shadow/vrp_regime_options.py` *(new)*
+  - `src/trader/shadow/runner.py`
+  - `src/trader/strategy/sleeves.py`
+  - `src/trader/ops/digest.py`
+  - `tests/shadow/test_vrp_regime_options.py` *(new)*
+- **Interfaces & Steps:**
+  1. `src/trader/shadow/vrp_regime_options.py`:
+     - Constants:
+       - `NAME = "vrp_regime_options"`, `SYMBOL = "BTC-USD"`, `EXECUTION_TARGET = "IBIT"`.
+       - `QUIT_DD_LIMIT = -0.086` (Davey 2,500-run MC quit-point drawdown from `P4.2`).
+       - Reuse `MIN_DVOL`, `MIN_DVOL_PCT`, `DVOL_PCT_WINDOW`, `DVOL_MIN_HISTORY`, `DTE_DAYS`, `SHORT_DELTA`, `WING_DELTA`, `MAX_LOSS_PCT`, `TAKE_PROFIT_PCT`, `EARLY_ASSIGN_DELTA`, `COLLATERAL_APY`, `COST`, `QuoteProvider`, `_next_us_expiry`, `_build_condor_legs`, `_leg_quote`, `_close_debit`, `_condor_width` from `trader.shadow.vrp_condor` (do not duplicate BS pricing or quote logic; import or factor cleanly without breaking `vrp_condor.py`'s public API!).
+     - Add `_build_put_credit_legs(spot: float, dvol: float, dte_days: int) -> list[dict[str, Any]]`: returns the 2-leg 20Δ short put + 10Δ long put using `strike_for_delta(..., DEFAULT_SURFACE)`.
+     - `run(session: Session, clock: Clock, quote_provider: QuoteProvider | None = None) -> ShadowMark | None`:
+       - Exact same T-1 causal lifecycle as `vrp_condor.run` (idempotent per UTC day, US weekday only, collateral APY accrual, MTM/expiry/early-assign/50%-TP exits).
+       - **Quit-point check before opening a new cycle:** query historical peak `max_eq = max(max(ShadowMark.equity_usd for sleeve==NAME), starting_capital)` and compute `dd = (nav / max_eq) - 1.0`. Set `quit_dd_breached = bool(dd <= QUIT_DD_LIMIT)`. If `quit_dd_breached`, log note `"halted: quit_dd_breached ({dd:.1%} <= -8.6%)"` and skip opening new positions (existing open positions still manage/close normally).
+       - **Regime-matched entry:** when `open_trade is None` and `not quit_dd_breached` and `dvol_close >= MIN_DVOL` and `dvol_pct is not None and dvol_pct >= MIN_DVOL_PCT`:
+         - `reg.trend == "uptrend"` → build 2-leg `put_credit` (`structure = "put_credit"`, width = `short_put_strike - long_put_strike`).
+         - `reg.trend == "mixed"` → build 4-leg `iron_condor` (`structure = "iron_condor"`, width = `_condor_width(legs)`).
+         - `reg.trend == "downtrend"` → stay flat.
+       - Store `"structure": structure` in `ShadowTrade.details` and `"drawdown_from_peak": dd`, `"quit_dd_limit": QUIT_DD_LIMIT`, `"quit_dd_breached": quit_dd_breached` in `ShadowMark.details`.
+  2. `src/trader/strategy/sleeves.py`:
+     - Add `SleeveSpec("vrp_regime_options", "IBIT/BTC regime-matched VRP options (put credit in uptrend, iron condor in mixed)", "shadow", frozenset({"uptrend", "mixed"}), False, ...)` right after `vrp_condor` (matching `vrp_condor`'s `max_weight` field).
+  3. `src/trader/shadow/runner.py`:
+     - Import `vrp_regime_options` and append it to `DAILY = (dip, funding, vrp_condor, vrp_regime_options)` (keep `vrp_condor` untouched for live side-by-side comparison).
+  4. `src/trader/ops/digest.py`:
+     - Generalize `_vrp_condor_summary(session, day, sleeve: str = "vrp_condor")` (keeping default `sleeve="vrp_condor"` backward compatible!) and also expose `quit_dd_breached` / `drawdown_from_peak` when present in `mark.details`.
+     - Render `## Options shadow (vrp_regime_options)` below `vrp_condor` when present (appending `| QUIT_DD ALERT` if `quit_dd_breached`), and store `stats["vrp_regime_options"]`.
+- **Tests (`tests/shadow/test_vrp_regime_options.py`):**
+  1. `uptrend` + high DVOL (`>= 0.45`, `pct >= 0.50`) opens a 2-leg `put_credit` `ShadowTrade` (`details["structure"] == "put_credit"`) and writes `ShadowMark`.
+  2. `mixed` + high DVOL opens a 4-leg `iron_condor` `ShadowTrade` (`details["structure"] == "iron_condor"`).
+  3. `downtrend` + high DVOL stays flat (`open_trades == 0`).
+  4. Quit-point guard: seeded prior peak `ShadowMark` at `$10,000` with current equity `$9,100` (`dd = -9.0% <= -8.6%`) sets `details["quit_dd_breached"] is True` and refuses to open a new cycle even when `uptrend` + high DVOL.
+  5. Hard isolation test (G3 invariant): running `runner.run` with `vrp_regime_options` creates zero `Plan`, `Order`, or `Fill` rows, and existing `tests/shadow/test_runner.py` / `tests/shadow/test_vrp_condor.py` stay green.
+  6. Digest test: daily digest renders `Options shadow (vrp_regime_options)` and populates `stats["vrp_regime_options"]`.
+- **Done when:** All tests pass; CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
+- **Out of scope:** Placing real/paper broker orders, modifying `vrp_condor`, or changing live risk limits.
+
+---
+
+## 4. Clean Extension Seams & Phase 6 / Phase 5 Forward Track
+
+1. **`P4.7` (Phase 6 Lean Shadow LLM Logger — Reusing `babcoccl/discover-feed`):**
+   - `https://github.com/babcoccl/discover-feed` (Python) already contains battle-tested modules that cut Phase 6 engineering by ~60%:
+     - `app/sources/rss.py` (`feedparser` RSS/Atom with ETag/`If-Modified-Since` conditional GETs and UTC timestamp parsing),
+     - `app/llm/client.py` (vendor-SDK-free `httpx` client for local `llama.cpp` `POST /chat/completions` with structured outputs, secret redaction, and inflight concurrency cap),
+     - `app/summarize/validate.py` (`parse_json` fence/control-char parser + citation grounding verification),
+     - `app/cluster/tfidf.py` (TF-IDF story deduplication),
+     - `app/summarize/fake.py` (offline fake LLM server for deterministic CI tests).
+   - **Recommended minimal ROI-focused path:** (a) optional 1-session leak-free pre-screen with 2019-vintage `FinBERT` on historical crypto headlines via `factors.py`, then (b) port ~250 LOC from `discover-feed` into `src/trader/llm/` (or consume `discover-feed`'s `/api/v1` over localhost on the Ubuntu box) to log timestamped 7-field JSON briefs to Postgres silently for 8–12 weeks (`AUROC >= 0.62`, counterfactual `Veto Value > 0`, placebo `p <= 0.05` required before ever enabling shrink-only vetoes).
+2. **Phase 5 Multi-Asset / Unexplored Notebook Research:** See `docs/PHASE5_HANDOFF_PROMPT.md` for the self-contained research handoff prompt covering all 30 notebook sources, permanent kills, and unexplored strategy families to evaluate while the paper core and both shadow options sleeves run live.

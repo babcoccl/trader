@@ -103,3 +103,31 @@ def test_unanchored_wfa_regime_composite() -> None:
     for w in out["windows"]:
         assert math.isfinite(w["is_cagr"])
         assert math.isfinite(w["oos_cagr"])
+
+
+def test_unanchored_wfa_weekday_only_calendar_annualization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Weekday-only curve compounding at 10% per calendar year must yield a
+    stitched OOS CAGR near 10%, not the ~14% that bar-count (365/260)
+    annualization would report."""
+    from types import SimpleNamespace
+
+    n_bars = 200  # business days (~280 calendar days)
+    idx = pd.date_range("2021-01-04", periods=n_bars, freq="B")
+    rate = 0.10
+    elapsed = (idx - idx[0]).days / 365.0
+    equity = pd.Series((1.0 + rate) ** elapsed, index=idx)
+
+    points = [
+        SimpleNamespace(timestamp=ts.isoformat(), equity=float(eq))
+        for ts, eq in zip(idx, equity, strict=True)
+    ]
+    fake_result = SimpleNamespace(timeseries_data=points)
+    monkeypatch.setattr(
+        validation.service, "execute_backtest", lambda params: fake_result
+    )
+
+    out = validation.unanchored_wfa(_params(), is_days=100, oos_days=40, step_days=40)
+    assert out["n_windows"] >= 2
+    assert out["stitched_oos_cagr"] == pytest.approx(0.10, abs=0.015)

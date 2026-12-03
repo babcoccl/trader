@@ -132,7 +132,10 @@ def _series_metrics(
     years = elapsed_days / 365.25
     total = float(eq.iloc[-1]) if n else 1.0
     cagr = float(total ** (1.0 / years) - 1.0) if years > 0 and total > 0 else -1.0
-    max_dd = float((eq / eq.cummax() - 1.0).min()) if n else 0.0
+    # Anchor the equity curve at 1.0 so a loss on the very first day counts
+    # toward max drawdown instead of setting the initial peak.
+    eq_with_start = pd.concat([pd.Series([1.0]), eq], ignore_index=True)
+    max_dd = float((eq_with_start / eq_with_start.cummax() - 1.0).min()) if n else 0.0
     calmar = cagr / abs(max_dd) if max_dd < -1e-15 else 0.0
     std = float(r_port.std(ddof=1)) if n > 1 else 0.0
     sharpe = (

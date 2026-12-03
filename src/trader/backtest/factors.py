@@ -374,8 +374,13 @@ def compute_asset_factors(
     ohlc: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None
     if service.FIXTURE.exists():
         ohlc = service._load_fixture_ohlc(str(service.FIXTURE))
-    ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
-    surface = ibit_surface_metrics(ibit_chain) if ibit_chain is not None else None
+    # The OPRA chain is BTC-only (IBIT options); skip the 12 MB CSV parse
+    # entirely for other assets.
+    if asset == "BTC":
+        ibit_chain = service.load_ibit_options(service.IBIT_OPTIONS_CSV)
+        surface = ibit_surface_metrics(ibit_chain) if ibit_chain is not None else None
+    else:
+        surface = None
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     basis_data = service.load_basis(service.BASIS_CSV)
     out: dict[str, pd.Series] = {}
@@ -556,7 +561,11 @@ def _score_row(
         }
     t_stat = ic * np.sqrt((n - 2) / max(1e-12, 1 - ic**2))
     n_eff = n / horizon
-    t_eff = ic * np.sqrt((n_eff - 2) / max(1e-12, 1 - ic**2))
+    t_eff = (
+        ic * np.sqrt((n_eff - 2) / max(1e-12, 1 - ic**2))
+        if n_eff > 2.0
+        else float("nan")
+    )
     pair = pd.concat([f, fwd], axis=1).dropna()
     pct = pair.iloc[:, 0].rank(pct=True)
     q5 = float(pair.iloc[:, 1][pct > 0.8].mean())

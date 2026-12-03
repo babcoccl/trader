@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.conftest import check_test_database_url
+from tests.conftest import _worker_database_name, check_test_database_url
 
 
 def test_accepts_test_database() -> None:
@@ -28,3 +28,12 @@ def test_rejects_service_database() -> None:
         check_test_database_url(
             "postgresql+psycopg://trader:trader@localhost:5432/postgres"
         )
+
+
+def test_worker_database_name_keeps_test_suffix() -> None:
+    assert _worker_database_name("trader_test", "gw0") == "trader_gw0_test"
+
+
+def test_worker_database_name_rejects_postgres_truncation() -> None:
+    with pytest.raises(ValueError, match="63-byte limit"):
+        _worker_database_name("a" * 58 + "_test", "gw0")

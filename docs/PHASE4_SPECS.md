@@ -103,7 +103,10 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
   EULER_MASCHERONI: float = 0.5772156649015329
   DEFAULT_N_TRIALS: int = 60
   DEFAULT_MC_SIMS: int = 2500
-  DEFAULT_MC_RUIN_DD: float = -0.40  # Davey 40% backtest MC ruin threshold (not live halt)
+  DEFAULT_MC_RUIN_DD: float = (
+      -0.40
+  )  # Davey 40% backtest MC ruin threshold (not live halt)
+
 
   def return_moments(returns: Sequence[float] | np.ndarray) -> dict[str, float]: ...
   def tail_risk_metrics(
@@ -259,6 +262,7 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
         }
       """
 
+
   def plateau_stability(
       base_params: BacktestParams,
       param_grid: dict[str, list[Any]],
@@ -278,6 +282,7 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
           "rows": list[dict[str, Any]],
         }
       """
+
 
   def unanchored_wfa(
       params: BacktestParams,
@@ -344,8 +349,10 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
          maker_fee: float
          taker_fee: float
          slippage: float
-         quadratic_impact: float = 0.0      # Preston convex impact: beta * (notional_frac ** 2)
-         directional_slip_mult: float = 1.0 # Kaufman multiplier (>1 for momentum/chasing entries)
+         quadratic_impact: float = 0.0  # Preston convex impact: beta * (notional_frac ** 2)
+         directional_slip_mult: float = (
+             1.0  # Kaufman multiplier (>1 for momentum/chasing entries)
+         )
 
          def trade_cost(self, traded_notional: float, equity: float) -> float:
              """Total fee + linear + convex slippage in normalized equity units."""
@@ -419,8 +426,13 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
   ADF_CRIT_5PCT: float = -2.86
   ADF_CRIT_10PCT: float = -2.57
 
-  def adf_test(series: Sequence[float] | np.ndarray, lags: int = 1) -> dict[str, float | bool]: ...
-  def hurst_exponent(series: Sequence[float] | np.ndarray, max_lag: int = 20) -> float: ...
+
+  def adf_test(
+      series: Sequence[float] | np.ndarray, lags: int = 1
+  ) -> dict[str, float | bool]: ...
+  def hurst_exponent(
+      series: Sequence[float] | np.ndarray, max_lag: int = 20
+  ) -> float: ...
   def ou_half_life(series: Sequence[float] | np.ndarray) -> float: ...
   def stationarity_screen(
       series: pd.Series,
@@ -486,6 +498,7 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
       Returns: {"full_kelly": float, "half_kelly": float, "shock_cap": float, "recommended_weight": float}.
       """
 
+
   def live_incubation_cone(
       daily_returns: pd.Series,
       *,
@@ -496,6 +509,7 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
       """Davey Monte Carlo performance cone (p05, p25, p50, p75, p95) at day checkpoints
       [30, 60, 90, 120, 180] (clamped to horizon_days) plus 95th-pct cone MaxDD.
       """
+
 
   def evaluate_portfolio(
       sleeve_equities: dict[str, pd.Series],

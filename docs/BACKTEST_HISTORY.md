@@ -66,6 +66,26 @@ Built an honest, US-realistic research lab (Coinbase CFM nano perps + US spot ET
 - **Large-N calibration (58 always-on weekly condors):** Real median half-spread **`5.56%`** (tighter than `6.0%` model), `0` skipped cycles for missing quotes, real-vs-model cycle correlation **`0.9505`**, confirming `options_engine.py` realism.
 - **Gated `vol_vrp_condor`:** `2/2` wins (`+0.62%` CAGR / `1.03` Sharpe at full bid/ask cross; `+1.83%` CAGR / `1.18` Sharpe at 5% risk + `0.25` combo fill), while always-on short `IBIT` vol lost `-6.26%` CAGR (`-0.97` Sharpe). Promoted to Phase 3 shadow sleeve (`P3.2`–`P3.4`).
 
+### Era 4 — Phase 4: Backtesting Hardening & Non-OHLC Alpha Lab (`P4.0a`–`P4.5`, `2026-12-02` to `2026-12-03`)
+Upgraded the backtesting harness (`P4.0a`–`P4.0h`) with Bailey–López de Prado **DSR** (`G7_DSR`, `DEFAULT_N_TRIALS=60`), universal `Sortino`/`CVaR-99`, `top5_pnl_share`, net-of-fee **Davey 2,500-run Monte Carlo** (`dd95`, `ruin40`, `quit_dd_limit`), Factor Board **Benjamini-Hochberg FDR** (`oos_q <= 0.10`), sweep-level **White's Reality Check / Romano-Wolf stepdown**, **parameter stability plateaus**, **unanchored rolling WFA (`WFE`)**, strict trade-through `limit_fill_price`, pure-NumPy **ADF/Hurst/OU stationarity pre-gate**, multi-sleeve **Half-Kelly + 180d live incubation cone**, and Backtest Lab forensics UI (`P4.0g`).
+
+- **Baseline Forensics (`P4.0`):**
+  - `regime_composite` (`downtrend=cash`, `adv2_spot` maker): `1.76` Sortino, `+0.86` skew, `50%` top-5 share, `0.0%` MC ruin (`quit_dd = -8.6%`), **6-window rolling WFA `WFE = 0.76`** (`38.4%` stitched OOS CAGR).
+  - `log(ETH/BTC)` stationarity pre-gate (`P4.0e`, 3,382d): **KILLED** (`adf_t = -1.99` vs `-2.86`, `hurst = 0.534`, `half_life = 349.7d`).
+- **Tier 1 Vol-Surface & Jump Factors (`P4.1`):**
+  - `bv_jump_ratio` (1h Barndorff-Nielsen–Shephard Bipower Variation jump share): **KILLED** (`VRP` `|t| <= 0.55`, `q >= 0.927`; `Return` `|t| <= 1.07`, `q = 0.998`).
+  - `rvs_20d` (Leahy Range Volatility Spike): **KILLED** (`VRP` `|t| <= 0.83`, `q >= 0.927`; `Return` `|t| <= 1.34`, `q >= 0.996`).
+  - `ibit_rr25` & `ibit_iv_slope` (real OPRA EOD, 249d): **INSUFFICIENT POWER** (`< 1 yr` sample; monitoring only). `dvol_level` remains sole validated VRP predictor.
+- **Tier 2 Futures Basis & Cash-and-Carry (`P4.3`–`P4.3b`, 3,033d Deribit BTC/ETH `2018-08..2026-12`):** **DECISIVE KILL (`P4.4` Cancelled)**
+  - Directional & VRP Factor Board (`basis_ann_30d`, `basis_term_slope`, `basis_mom_14d`, `basis_minus_funding`): **0/4 cleared FDR** (`|t| <= 1.81`, `q = 0.971–0.999`).
+  - Retail Cash-and-Carry economics: post-ETF institutional arbitrage compressed `2025–2026` basis to **`4.64%` front / `5.44%` back (BTC)** and **`3.46%` / `4.32%` (ETH)**. With ~67/33 spot/margin capital split + Coinbase `adv2` maker/roll drag (`~0.85%–1.20%/yr`), net yield (`~3.8%–4.1%`) fails to beat risk-free **4.0% T-bills**, and basis evaporates in `mixed`/`downtrend` when cash is idle.
+- **Tier 3 On-Chain Fundamentals, Macro Risk/Rates & CUSUM (`P4.5`, 3,651d `2016-12..2026-12`):** **DECISIVE KILL (`P4.6` Cancelled)**
+  - All 9 factors (`metcalfe_addr_chg`, `nvt_zscore`, `hash_ribbon_ratio`, `miner_rev_zscore`, `vix_level_z`, `us10y_chg_20d`, `dxy_chg_20d`, `hyg_mom_20d`, `cusum_vol_shift`) scored across `h = 5, 10, 20, 30, 60` (`return`) and `7, 14` (`vrp`): **0/9 cleared FDR** (`oos_q >= 0.52`; every same-sign candidate sat at `oos_q >= 0.949`; `cusum_vol_shift` and `hash_ribbon_ratio` flipped sign IS → OOS).
+- **Phase 4 Survivor (`P4.2` Candidate) — Regime-Matched `IBIT` VRP Options (`uptrend` → `put_credit`, `mixed` → `iron_condor`, `downtrend` → cash, zero new indicator parameters):** **STRONG PASS**
+  - Exact same validated `dvol >= 0.45` + `dvol_pct >= 0.50` gate, 7-DTE 20Δ/10Δ, 5% risk, 50% TP, 4% T-bills.
+  - Standalone `put_credit` (`uptrend,mixed`): `0.93` IS / `0.96` OOS Sharpe, `5.0%` ex-yield (`~9.0%` w/ T-bills), `p_gate = 0.0080`, `9/9` plateau PASS (`94.9%` retention), `3/3` WFA `WFE = 1.10`, real OPRA `2/2` wins (vs. always-on `-17.77%` CAGR), but `oos_corr = 0.33` (`> 0.30`).
+  - **Regime-Matched (`uptrend=put_credit`, `mixed=iron_condor`):** **`2.09` IS / `1.05` OOS Sharpe**, **`1.48` Sortino**, **`6.08%` ex-yield CAGR (`~10.1%` w/ T-bills; `2024 +10.7%`, `2025 +4.4%`, `2026 +2.4%`)**, `-5.72%` MaxDD, **`1.06` Calmar**, `3.1` tr/mo (`G5 PASS`), `top5 = 35%`, **`p_gate = 0.0040` (`G6 PASS`)**, Stress 2× `+0.63%` (`G4 PASS`), Davey MC `0.0%` ruin (`quit_dd = -8.6%`), and **80/20 Core Calmar `1.17` vs `1.05` (`+0.12` ΔCalmar) at `oos_corr = 0.214` (`< 0.30`, `G3 PASS`)**. Drafted as spec `P4.2`.
+
 ---
 
 ## 3. Permanent Lessons & Anti-Overfitting Rules for Future Research

@@ -67,16 +67,14 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
   └──► [Optional] P4.0g (React UI: display DSR/MC/quit-point/oos_q — run on Devin Standard+)
   │
   ▼
-P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy psycopg in conftest)
+P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy psycopg in conftest) [Merged]
   │
   ├──► P4.1 (Tier 1 Factor Board: Bipower Jump-Vol, RVS, IBIT OPRA Skew/Slope & Macro-Event Veto) [Merged — bv_jump_ratio & rvs_20d KILLED]
-  │      └──► P4.2 [Optional structural upgrade: IBIT Put Credit Spreads on proven dvol_level only]
+  │      └──► P4.2 (Regime-Matched IBIT VRP Options: uptrend=put_credit, mixed=iron_condor, zero new indicators) [NEXT]
   │
-  ├──► P4.3 (Tier 2 Futures Basis Fetcher + Factor Board) ──► P4.3b (Fix ETH empty-chunk pagination + factors.py polish)
-  │      └──► P4.4 [GATED on live P4.3 Factor Board OOS IC & oos_q <= 0.10 after running --basis]
+  ├──► P4.3 + P4.3b (Tier 2 Futures Basis Fetcher + Factor Board) [Merged — P4.4 KILLED: post-ETF basis below T-bills]
   │
-  └──► P4.5 (Tier 3 Factor Board: On-Chain Fundamentals [Blockchain.com] + Macro [Yahoo v8] + CUSUM Vol-Shift)
-         └──► P4.6 [GATED on live P4.5 medium-horizon (10,20,30,60d) Factor Board OOS IC & oos_q <= 0.10]
+  └──► P4.5 (Tier 3 On-Chain + Macro + CUSUM Factor Board) [Merged — P4.6 KILLED: 0/9 cleared FDR]
 ```
 
 | Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
@@ -91,8 +89,9 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 | `P4.0h` | `devin/p4.0h-validation-polish` | Devin Lite | ~35 LOC + tests | `P4.0f` | Merged |
 | `P4.1` | `devin/p4.1-vol-jump-surface-factors` | Devin Lite | ~190 LOC + tests | `P4.0b` | Merged (#114) |
 | `P4.3` | `devin/p4.3-futures-basis-factors` | Devin Lite | ~180 LOC + tests | `P4.0b` | Merged (#116) |
-| `P4.3b` | `devin/p4.3b-basis-pagination-and-factor-polish` | Devin Lite | ~25 LOC + tests | `P4.3` | Next |
-| `P4.5` | `devin/p4.5-onchain-macro-cusum-factors` | Devin Lite | ~195 LOC + tests | `P4.3b` | Next |
+| `P4.3b` | `devin/p4.3b-basis-pagination-and-factor-polish` | Devin Lite | ~25 LOC + tests | `P4.3` | Merged (#117) |
+| `P4.5` | `devin/p4.5-onchain-macro-cusum-factors` | Devin Lite | ~195 LOC + tests | `P4.3b` | Merged (#118) |
+| `P4.2` | `devin/p4.2-regime-matched-vrp-options` | Devin Lite | ~145 LOC + tests | `P4.0h` | **Next** |
 
 *(After `P4.0b` merges, `P4.0c`, `P4.0d`, `P4.0e`, and `P4.0f` touch mostly disjoint modules and can be executed sequentially or carefully rebased in order `c → d → e → f`.)*
 
@@ -870,11 +869,64 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 
 ---
 
-## 4. Clean Extension Seams & Gated Phase 4.2+ Roadmap
+### P4.2 Regime-Matched `IBIT` VRP Options Preset (`vol_vrp_regime_options`)
 
-Strategy engines are **intentionally drafted only after** their Factor Board screen (`P4.1`, `P4.3`, `P4.5`) clears OOS IC, sign stability, and BH-FDR (`oos_q <= 0.10`):
-1. **`P4.2` *(Optional Structural Upgrade — Zero New Indicator Filters)* — Defined-Risk `IBIT` Put Credit Spreads on Proven `dvol_level`:** `bv_jump_ratio` and `rvs_20d` were **killed** in `P4.1` (`|t| <= 1.34`, `oos_q >= 0.927`); only test `uptrend`+`mixed` 20Δ/10Δ Put Credit Spreads gated strictly on validated `dvol_level`/`dvol_pct`, reconciled against real OPRA quotes.
-2. **`P4.4` *(Gated on Live `P4.3` Basis Screen)* — Gated Futures Basis Cash-and-Carry (Coinbase CFM Nano — No PDT, Sec. 1256):** uses `CostModel.trade_cost` + `limit_fill_price` + explicit contract rolls, must beat 4% T-bill cash hurdle net of fees.
-3. **`P4.6` *(Gated on Live `P4.5` Screen at `h=10,20,30,60`)* — On-Chain / Macro / CUSUM Regime Overlay:** strictly ablated against `regime_composite` via `unanchored_wfa` + `plateau_stability` + `G7_DSR`.
-4. **`P4.7` (Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** logs 7-field JSON briefs & scores forward IC on `factors.py` before ever granting veto power.
-5. **`P4.8` (Extreme-Day `BITX`/`BITU` Rebalancing & Cross-Asset Spreads):** pre-gated by `stationarity_screen` (`P4.0e`) before spending any `N_trials`.
+- **Goal:** Promote our Phase 4 ablation winner — **Regime-Matched `IBIT` Defined-Risk VRP Options** (`uptrend` → 20Δ/10Δ `put_credit`, `mixed` → 20Δ/10Δ `iron_condor`, `downtrend` → cash, using the exact validated `dvol >= 0.45` + `dvol_pct >= 0.50` signal with zero new indicator parameters) — as a first-class backtest preset `vol_vrp_regime_options` supporting full `G1`–`G7_DSR`, Davey MC, `plateau_stability`, `unanchored_wfa`, `--portfolio-sleeves`, and real OPRA chain replay.
+- **Empirical Justification (pre-verified ablation):** `2.09` IS / `1.05` OOS Sharpe, `1.48` Sortino, `6.08%` ex-yield CAGR (`~10.1%` w/ 4% T-bills), `-5.72%` MaxDD, `1.06` Calmar, `3.1` tr/mo (`G5 PASS`), `p_gate = 0.0040` (`G6 PASS`), Stress 2× `+0.63%` (`G4 PASS`), `80/20` Core Calmar `1.17` vs `1.05` (`+0.12` ΔCalmar) at `oos_corr = 0.214` (`< 0.30`, `G3 PASS`), `0.0%` MC ruin (`quit_dd = -8.6%`).
+- **Depends on:** `P4.0h`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.2-regime-matched-vrp-options`.
+- **Read budget (strict — do NOT read full `service.py`):**
+  - `src/trader/backtest/options_engine.py`: lines 228–270 and 355–455 (`run_defined_risk_options` entry block).
+  - `src/trader/backtest/options_chain.py`: lines 270–360 and 390–470 (`run_real_chain_options` entry block).
+  - `src/trader/backtest/sleeves.py`: search for `vol_vrp_entry_signal` and `vol_vrp_condor` in `CANDIDATE_PRESETS` (~80 lines).
+  - `src/trader/backtest/service.py`: lines 570–790 (`_run_options_meta`, `_single_cycle_table`, `_execute_options_candidate`).
+- **Files:**
+  - `src/trader/backtest/options_engine.py`
+  - `src/trader/backtest/options_chain.py`
+  - `src/trader/backtest/sleeves.py`
+  - `src/trader/backtest/service.py`
+  - `tests/backtest/test_vol_vrp_regime_options.py` *(new)*
+- **Interfaces & Steps:**
+  1. `options_engine.run_defined_risk_options`:
+     - Add optional keyword parameter `structure_series: pd.Series | None = None` (default `None` so all existing callers stay bit-for-bit unchanged).
+     - When `structure_series is not None`, lag it causally alongside `entry_signal`: `struct_s = structure_series.shift(1).reindex(idx)`. On an entry bar, if `struct_s[t]` is a valid `Structure` string (e.g. `"put_credit"` or `"iron_condor"`), use `cast(Structure, struct_s[t])` for `_structure_legs` and `_width` instead of the scalar `structure`; if `struct_s[t]` is `None`/NaN/empty, skip opening.
+  2. `options_chain.run_real_chain_options`:
+     - Add the exact same optional keyword parameter `structure_series: pd.Series | None = None` (shifted by 1, selecting per-entry `Structure` when present, falling back to scalar `structure` when `None`), so real OPRA `ibit_options_eod.csv` replays work identically.
+  3. `sleeves.py`:
+     - Add helper:
+       ```python
+       def vol_vrp_regime_structure(
+           closes: pd.DataFrame,
+           *,
+           uptrend_structure: str = "put_credit",
+           mixed_structure: str = "iron_condor",
+       ) -> pd.Series:
+           """Unshifted daily option structure mapped from BTC-anchored trend regime.
+           ``uptrend`` -> ``uptrend_structure``, ``mixed`` -> ``mixed_structure``,
+           ``downtrend`` -> None. Engine shifts by 1 for strict causality.
+           """
+       ```
+     - Register `"vol_vrp_regime_options"` in `CANDIDATE_PRESETS` (same `"kind": "options"` shape as `"vol_vrp_condor"`):
+       - Defaults: `uptrend_structure="put_credit"`, `mixed_structure="iron_condor"`, `allowed_regimes="uptrend,mixed"`, `dte_days=7`, `short_delta=0.20`, `wing_delta=0.10`, `max_loss_pct=0.05`, `take_profit_pct=0.50`, `min_dvol=0.45`, `min_dvol_pct=0.50`, `dvol_pct_lookback=252`, `max_vol_term_ratio=None`, `spread_pct=0.06`, `collateral_apy=0.04`.
+  4. `service.py`:
+     - Pass optional `structure_series: pd.Series | None = None` through `_run_options_meta`.
+     - In `_execute_options_candidate`: when `sleeve == "vol_vrp_regime_options"`, compute `signal = vol_vrp_entry_signal(...)` with `allowed_regimes=("uptrend", "mixed")` and `structure_series = vol_vrp_regime_structure(closes, uptrend_structure=str(p["uptrend_structure"]), mixed_structure=str(p["mixed_structure"]))`.
+     - For `p_gate` placebo (`options_gate_placebo`): build a regime-matched single-cycle return table by combining `_single_cycle_table` for `uptrend_structure` (on shifted `uptrend` dates) and `mixed_structure` (on all other dates) so `options_gate_placebo` tests the true regime-matched entry gate honestly.
+     - For `unconditional` baseline: run with `always_on` and `structure_series=None` (or `structure_series` with `downtrend` mapped to `mixed_structure`) — specifically map `uptrend -> uptrend_structure`, else `mixed_structure` on `always_on` so unconditional short-vol is apples-to-apples!
+- **Tests (`tests/backtest/test_vol_vrp_regime_options.py`):**
+  1. Pure causality test: perturbing `structure_series` on day `D` does NOT change the structure opened on day `D` (strict 1-day lag verified).
+  2. Unit test for `run_defined_risk_options` with `structure_series` opening a 2-leg `put_credit` on an `uptrend` bar and a 4-leg `iron_condor` on a `mixed` bar, and skipping bars where `structure_series` is `None`.
+  3. Unit test for `run_real_chain_options` with `structure_series` on a synthetic 2-expiry option chain confirming 2-leg put spread vs 4-leg iron condor selection.
+  4. End-to-end `execute_backtest` on `vol_vrp_regime_options` (`asset_universe=["BTC-USD"]`, `combine_core=True`): asserts `data_status == "ok"`, `gates` contains `G1`–`G7_DSR`, `G1_OOS_SHARPE == "PASS"`, `G3_DD_LIMIT == "PASS"` (`oos_corr < 0.30` and `calmar_delta > 0`), `G4_ADV1_SURVIVAL == "PASS"`, `G6_PLACEBO == "PASS"` (`p_gate <= 0.05`), and `monte_carlo["mc_ruin_prob"] < 0.10`.
+  5. Verify all existing `tests/backtest/test_vol_vrp_preset.py` and `tests/backtest/test_options_chain.py` tests remain 100% green unchanged.
+- **Done when:** All tests pass offline; CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
+- **Out of scope:** Wiring into `src/trader/shadow/` (deferred to a tiny `P4.2b` shadow-sleeve spec after `P4.2` merges and passes final plateau/WFA review) or editing any live trading module.
+
+---
+
+## 4. Clean Extension Seams & Remaining Phase 4+ Roadmap
+
+1. **`P4.2b` *(After `P4.2` merges)* — Shadow Sleeve #2 (`vrp_regime_options`) + Davey Incubation Cone:** promotes `vol_vrp_regime_options` into `src/trader/shadow/` (shadow-only, zero live orders, matching `P3.3`–`P3.4` isolation invariants) with the Davey `-8.6%` quit-point guardrail.
+2. **`P4.7` (Phase 6 Bridge — Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** now that all free tabular non-OHLC families (`P4.1`, `P4.3`, `P4.5`) have been empirically screened and killed, unstructured news/event risk (Ash Cole's 4-agent advisory desk + 7-field JSON briefs + procedural IC calibration) is the main remaining unexploited non-OHLC information edge.
+3. **`P4.8` (Optional Low-Priority Screen):** extreme-day `BITX`/`BITU` 15:45–16:00 ET forced rebalancing on non-PDT Coinbase CFM nano futures (only if raw bps clearly beats CFM taker fees).

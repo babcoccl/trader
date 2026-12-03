@@ -69,11 +69,14 @@ P4.0b (Wire stats.py into service.py, factors.py, schemas.py, __main__.py + G7_D
   ▼
 P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy psycopg in conftest)
   │
-  ├──► P4.1 (Tier 1 Factor Board: Bipower Jump-Vol, RVS, IBIT OPRA Skew/Slope & Macro-Event Veto)
-  │      └──► P4.2 [GATED on P4.1 Factor Board OOS IC & oos_q <= 0.10]
+  ├──► P4.1 (Tier 1 Factor Board: Bipower Jump-Vol, RVS, IBIT OPRA Skew/Slope & Macro-Event Veto) [Merged — bv_jump_ratio & rvs_20d KILLED]
+  │      └──► P4.2 [Optional structural upgrade: IBIT Put Credit Spreads on proven dvol_level only]
   │
-  └──► P4.3 (Tier 2 Futures Basis Fetcher [Deribit public] + Basis/Roll-Yield Factor Board)
-         └──► P4.4 [GATED on P4.3 Factor Board OOS IC & oos_q <= 0.10]
+  ├──► P4.3 (Tier 2 Futures Basis Fetcher + Factor Board) ──► P4.3b (Fix ETH empty-chunk pagination + factors.py polish)
+  │      └──► P4.4 [GATED on live P4.3 Factor Board OOS IC & oos_q <= 0.10 after running --basis]
+  │
+  └──► P4.5 (Tier 3 Factor Board: On-Chain Fundamentals [Blockchain.com] + Macro [Yahoo v8] + CUSUM Vol-Shift)
+         └──► P4.6 [GATED on live P4.5 medium-horizon (10,20,30,60d) Factor Board OOS IC & oos_q <= 0.10]
 ```
 
 | Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
@@ -85,9 +88,11 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 | `P4.0e` | `devin/p4.0e-stationarity-pregate` | Devin Lite | ~140 LOC + tests | `P4.0b` | Merged (#107) |
 | `P4.0f` | `devin/p4.0f-portfolio-allocator-cone` | Devin Lite | ~170 LOC + tests | `P4.0b` | Merged (#109) |
 | `P4.0g` | `devin/p4.0g-backtest-ui-metrics` | **Devin Standard+** | ~140 LOC TSX + Vitest | `P4.0b` | Merged (#111) |
-| `P4.0h` | `devin/p4.0h-validation-polish` | Devin Lite | ~35 LOC + tests | `P4.0f` | Next |
-| `P4.1` | `devin/p4.1-vol-jump-surface-factors` | Devin Lite | ~190 LOC + tests | `P4.0b` | Next |
-| `P4.3` | `devin/p4.3-futures-basis-factors` | Devin Lite | ~180 LOC + tests | `P4.0b` | Next |
+| `P4.0h` | `devin/p4.0h-validation-polish` | Devin Lite | ~35 LOC + tests | `P4.0f` | Merged |
+| `P4.1` | `devin/p4.1-vol-jump-surface-factors` | Devin Lite | ~190 LOC + tests | `P4.0b` | Merged (#114) |
+| `P4.3` | `devin/p4.3-futures-basis-factors` | Devin Lite | ~180 LOC + tests | `P4.0b` | Merged (#116) |
+| `P4.3b` | `devin/p4.3b-basis-pagination-and-factor-polish` | Devin Lite | ~25 LOC + tests | `P4.3` | Next |
+| `P4.5` | `devin/p4.5-onchain-macro-cusum-factors` | Devin Lite | ~195 LOC + tests | `P4.3b` | Next |
 
 *(After `P4.0b` merges, `P4.0c`, `P4.0d`, `P4.0e`, and `P4.0f` touch mostly disjoint modules and can be executed sequentially or carefully rebased in order `c → d → e → f`.)*
 
@@ -746,11 +751,128 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 
 ---
 
+### P4.3b Hotfix: Deribit Basis Empty-Chunk Pagination & Factor Board Polish
+
+- **Goal:** Fix a real pagination bug found in live probing of `P4.3` (`ETH-PERPETUAL` launched in 2019, so its first 365-day chunk `2017-08-17..2018-08-17` returns `ticks: []` and hits `if not ticks: break`, yielding zero ETH basis rows!), plus two tiny `factors.py` polish items from the `P4.1` review (`n_eff <= 2.0` sqrt guard and BTC-only OPRA load).
+- **Depends on:** `P4.3`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.3b-basis-pagination-and-factor-polish`.
+- **Read budget:**
+  - Read ONLY `scripts/fetch_backtest_data.py` lines 550–585 (`fetch_contract_closes`).
+  - Read ONLY `src/trader/backtest/factors.py` lines 362–390 (`compute_asset_factors`) and 545–570 (`_score_row`).
+- **Files:**
+  - `scripts/fetch_backtest_data.py`
+  - `src/trader/backtest/factors.py`
+  - `tests/backtest/test_basis_factors.py`
+  - `tests/backtest/test_surface_factors.py`
+- **Steps:**
+  1. In `scripts/fetch_backtest_data.py` (`fetch_contract_closes`, ~L555–L582):
+     - When `not ticks`, do **not** `break` early — advance past the empty chunk:
+       ```python
+       if not ticks:
+           start_ms = chunk_end + MS_DAY
+           time.sleep(0.2)
+           continue
+       ```
+     - After processing non-empty `ticks`, guard against stalling by setting `next_ms = int(ticks[-1]) + MS_DAY`; `start_ms = next_ms if next_ms > start_ms else chunk_end + MS_DAY`.
+  2. In `src/trader/backtest/factors.py` (`_score_row`, ~L558):
+     - Replace `t_eff = ic * np.sqrt((n_eff - 2) / max(1e-12, 1 - ic**2))` with:
+       ```python
+       t_eff = (
+           ic * np.sqrt((n_eff - 2) / max(1e-12, 1 - ic**2))
+           if n_eff > 2.0
+           else float("nan")
+       )
+       ```
+  3. In `src/trader/backtest/factors.py` (`compute_asset_factors`, ~L377–L378):
+     - Only load `ibit_chain` and compute `ibit_surface_metrics(ibit_chain)` when `asset == "BTC"` (otherwise `surface = None`), avoiding parsing the 12 MB OPRA CSV on ETH.
+- **Tests:**
+  1. In `tests/backtest/test_basis_factors.py`: add a regression test for `fetch_contract_closes` where chunk 1 returns `{"status": "no_data", "ticks": [], "close": []}` and chunk 2 returns valid daily candles; assert chunk 2 closes are collected rather than returning `{}`.
+  2. In `tests/backtest/test_surface_factors.py`: add a test verifying `_score_row` with `n = 40` and `horizon = 30` (`n_eff < 2.0`) returns `math.isnan(t_eff)` with zero `RuntimeWarning`, and verifying `compute_asset_factors(..., asset="ETH")` does not call `load_ibit_options`.
+- **Done when:** All tests pass offline with zero `sqrt` RuntimeWarnings; CI green.
+- **Out of scope:** Calling live network APIs during `pytest` or writing `P4.4`.
+
+---
+
+### P4.5 Tier 3 Factor Board: On-Chain Fundamentals, Macro Risk/Rates & CUSUM Vol-Shift
+
+- **Goal:** Build a zero-API-key, US-verified fetcher (`scripts/fetch_backtest_data.py --macro-onchain`) using live-verified **Blockchain.com** (10-year BTC on-chain series) and **Yahoo Finance v8** (10-year daily `^VIX`, `^TNX`, `DX-Y.NYB`, `HYG`), plus pure-NumPy **Lai & Xing CUSUM variance change-point** detection, and wire 9 strictly causal medium-horizon factors into the Factor Board (`--horizons 10,20,30,60`) **before** designing any `P4.6` regime overlay on `regime_composite`.
+- **Depends on:** `P4.3b`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.5-onchain-macro-cusum-factors`.
+- **Read budget:**
+  - Read ONLY `scripts/fetch_backtest_data.py` lines 80–130 (`main`) and 520–560 (constant/helper style).
+  - Read ONLY `src/trader/backtest/service.py` lines 285–395 (`DATA_DIR`, loaders, `data_availability`).
+  - Read ONLY `src/trader/backtest/factors.py` lines 270–330 (`FACTOR_SPECS`) and 362–480 (`compute_asset_factors` / `run_board` status).
+  - Read ONLY `src/trader/backtest/__main__.py` lines 60–115.
+- **Files:**
+  - `src/trader/backtest/macro_factors.py` *(new — pure math for on-chain, macro, and CUSUM)*
+  - `scripts/fetch_backtest_data.py`
+  - `src/trader/backtest/service.py`
+  - `src/trader/backtest/factors.py`
+  - `src/trader/backtest/__main__.py`
+  - `tests/backtest/test_macro_onchain_factors.py` *(new)*
+- **Interfaces & Data Schema:**
+  1. CSV output (`src/trader/backtest/data/macro_onchain_daily.csv`, NOT required on CI — fetcher generates locally):
+     Columns: `date,btc_active_addresses,btc_tx_vol_usd,btc_market_cap_usd,btc_hash_rate,btc_miners_revenue_usd,vix_close,us10y_close,dxy_close,hyg_close`
+  2. Live-verified zero-API-key endpoints in `scripts/fetch_backtest_data.py` (NOTE: do **not** use `fredgraph.csv` or `stooq.com`, which timed out / bot-blocked in live tests):
+     - **Blockchain.com Charts JSON** (`{"values": [{"x": unix_sec, "y": float}, ...]}`; group by UTC date keeping last value per day):
+       - `https://api.blockchain.info/charts/n-unique-addresses?timespan=10years&format=json&sampled=false`
+       - `https://api.blockchain.info/charts/estimated-transaction-volume-usd?timespan=10years&format=json&sampled=false`
+       - `https://api.blockchain.info/charts/market-cap?timespan=10years&format=json&sampled=true` *(must use `sampled=true`; `sampled=false` returns 500k+ 10-min rows)*
+       - `https://api.blockchain.info/charts/hash-rate?timespan=10years&format=json&sampled=false`
+       - `https://api.blockchain.info/charts/miners-revenue?timespan=10years&format=json&sampled=true`
+     - **Yahoo Finance v8 Chart JSON** (`headers={"User-Agent": "Mozilla/5.0"}`; `result[0]["timestamp"]` unix sec + `result[0]["indicators"]["quote"][0]["close"]`; drop `None` closes; group by UTC date keeping last):
+       - `^VIX` (`%5EVIX`), `^TNX` (`%5ETNX`), `DX-Y.NYB`, `HYG` via `https://query1.finance.yahoo.com/v8/finance/chart/{encoded_sym}?range=10y&interval=1d`.
+     - Add `--macro-onchain` flag to `scripts/fetch_backtest_data.py` calling `write_macro_onchain()`.
+  3. `src/trader/backtest/macro_factors.py` (all pure functions; runner applies `.shift(1)` for strict causality — US market closes at 21:00 UTC on day `D-1` are known before 00:05 UTC on day `D`):
+     ```python
+     def metcalfe_addr_chg(active_addresses: pd.Series, window: int = 30) -> pd.Series: ...
+     def nvt_zscore(
+         market_cap: pd.Series, tx_vol_usd: pd.Series, smooth: int = 14, lookback: int = 180
+     ) -> pd.Series: ...
+     def hash_ribbon_ratio(hash_rate: pd.Series, short: int = 30, long: int = 60) -> pd.Series: ...
+     def miner_rev_zscore(miners_revenue: pd.Series, lookback: int = 365) -> pd.Series: ...
+     def macro_ffill(series: pd.Series, target_index: pd.DatetimeIndex, limit: int = 3) -> pd.Series: ...
+     def vix_level_z(vix: pd.Series, lookback: int = 60) -> pd.Series: ...
+     def us10y_chg(us10y: pd.Series, window: int = 20) -> pd.Series: ...
+     def dxy_chg(dxy: pd.Series, window: int = 20) -> pd.Series: ...
+     def hyg_mom(hyg: pd.Series, window: int = 20) -> pd.Series: ...
+     def cusum_vol_shift(close: pd.Series, window: int = 60) -> pd.Series: ...
+     ```
+  4. Exact formulas (`macro_factors.py`):
+     - `metcalfe_addr_chg`: `active_addresses.rolling(7, min_periods=1).mean().pct_change(window, fill_method=None)`.
+     - `nvt_zscore`: `tx_sm = tx_vol_usd.rolling(smooth, min_periods=1).mean()`; `raw = np.log((market_cap / tx_sm.replace(0.0, np.nan)).where(lambda s: s > 0))`; return `(raw - raw.rolling(lookback, min_periods=30).mean()) / raw.rolling(lookback, min_periods=30).std().replace(0.0, np.nan)`.
+     - `hash_ribbon_ratio`: `s = hash_rate.rolling(short, min_periods=short).mean()`; `l = hash_rate.rolling(long, min_periods=long).mean()`; return `s / l.replace(0.0, np.nan) - 1.0`.
+     - `miner_rev_zscore`: `ma = miners_revenue.rolling(lookback, min_periods=60).mean()`; return `np.log((miners_revenue / ma.replace(0.0, np.nan)).where(lambda s: s > 0))`.
+     - `macro_ffill`: reindex `series` onto `target_index` and `.ffill(limit=limit)` (bridges Sat/Sun + 3-day US holidays without carrying stale multi-week values).
+     - `vix_level_z`: `(vix - vix.rolling(lookback, min_periods=20).mean()) / vix.rolling(lookback, min_periods=20).std().replace(0.0, np.nan)`.
+     - `us10y_chg`: `us10y - us10y.shift(window)` (absolute yield-point change, e.g. `+0.50` = +50 bps).
+     - `dxy_chg`: `dxy.pct_change(window, fill_method=None)`.
+     - `hyg_mom`: `hyg.pct_change(window, fill_method=None)`.
+     - `cusum_vol_shift` (*Lai & Xing* rolling variance change-point scan): let `sq = np.log(close / close.shift(1)) ** 2`. Over each trailing window `W = sq[t-window+1 : t+1]` with all values finite and `std(W) > 1e-15`: compute centered cumulative sums `S = np.cumsum(W - np.mean(W))`; return `float(np.max(np.abs(S)) / (math.sqrt(window) * np.std(W, ddof=0)))`. (Returns `NaN` during warmup `< window`.)
+  5. Wiring in `service.py`, `factors.py`, `__main__.py`:
+     - `service.MACRO_ONCHAIN_CSV = DATA_DIR / "macro_onchain_daily.csv"`, `load_macro_onchain(path=MACRO_ONCHAIN_CSV) -> pd.DataFrame | None`, add `("macro_onchain", MACRO_ONCHAIN_CSV)` to `data_availability()`.
+     - Add 9 entries to `FACTOR_SPECS` (all non-causal so runner applies `.shift(1)`):
+       - `metcalfe_addr_chg`, `nvt_zscore`, `hash_ribbon_ratio`, `miner_rev_zscore` (`category="onchain"`, BTC-anchored macro network series scored on both BTC & ETH, `missing` if CSV absent).
+       - `vix_level_z`, `us10y_chg_20d`, `dxy_chg_20d`, `hyg_mom_20d` (`category="macro"`, `macro_ffill(..., limit=3)` before computing, `missing` if CSV absent).
+       - `cusum_vol_shift` (`category="vol"`, uses asset `close`, `params={"window": 60}`, `bounds={"window": [20, 180]}` — always available on bundled data).
+     - Add `--macro-onchain-csv` CLI flag in `__main__.py` (`--factor-board` branch).
+- **Tests (`tests/backtest/test_macro_onchain_factors.py`):**
+  1. `cusum_vol_shift`: constant-variance synthetic series produces low CUSUM (`< 1.5`), whereas a series whose volatility triples halfway through the 60-day window produces a sharp CUSUM jump (`> 2.0`).
+  2. `nvt_zscore`, `hash_ribbon_ratio`, `metcalfe_addr_chg`, `miner_rev_zscore`, `vix_level_z`, `us10y_chg`, `dxy_chg`, `hyg_mom`: exact deterministic formula checks + `macro_ffill(..., limit=3)` fills 2-day weekends cleanly while leaving a 10-day gap `NaN` past day 3.
+  3. Mocked HTTP test for `fetch_blockchain_chart` and `fetch_yahoo_close` verifying JSON parsing (including `None` close filtering and UTC date deduplication) with zero network calls.
+  4. `factors.run_board` with missing `macro_onchain_daily.csv` emits `data_status == "missing"` for the 8 external factors and `data_status == "ok"` for `cusum_vol_shift`; with a synthetic 250-day `macro_onchain_daily.csv` in `tmp_path`, all 9 factors score cleanly with strict 1-day lag (zero lookahead test) and valid `oos_p`/`oos_q`.
+- **Done when:** All tests pass offline; CI green.
+- **Out of scope:** Writing `P4.6` regime overlay (conditional on inspecting `P4.5` Factor Board results at `--horizons 10,20,30,60`) or calling live network APIs during `pytest`.
+
+---
+
 ## 4. Clean Extension Seams & Gated Phase 4.2+ Roadmap
 
 Strategy engines are **intentionally drafted only after** their Factor Board screen (`P4.1`, `P4.3`, `P4.5`) clears OOS IC, sign stability, and BH-FDR (`oos_q <= 0.10`):
-1. **`P4.2` *(Gated on `P4.1`)* — Defined-Risk `IBIT` Put Credit Spreads / Calendars + Jump/Macro Veto Ablation:** plugs into `options_engine.py` / `sleeves.py`, reconciled against real OPRA quotes and gated by `G1`–`G7_DSR`, Davey MC, `plateau_stability`, `unanchored_wfa`, and `evaluate_portfolio`.
-2. **`P4.4` *(Gated on `P4.3`)* — Gated Futures Basis Cash-and-Carry (Coinbase CFM Nano — No PDT, Sec. 1256):** uses `CostModel.trade_cost` + `limit_fill_price` + explicit contract rolls, must beat 4% T-bill cash hurdle net of fees.
-3. **`P4.5`–`P4.6` (Tier 3: On-Chain NVT/Metcalfe/Miner Stress + Release-Lagged FRED Liquidity & CUSUM Regime Overlay):** screened at `--horizons 10,20,30,60`, strictly ablated against `regime_composite`.
+1. **`P4.2` *(Optional Structural Upgrade — Zero New Indicator Filters)* — Defined-Risk `IBIT` Put Credit Spreads on Proven `dvol_level`:** `bv_jump_ratio` and `rvs_20d` were **killed** in `P4.1` (`|t| <= 1.34`, `oos_q >= 0.927`); only test `uptrend`+`mixed` 20Δ/10Δ Put Credit Spreads gated strictly on validated `dvol_level`/`dvol_pct`, reconciled against real OPRA quotes.
+2. **`P4.4` *(Gated on Live `P4.3` Basis Screen)* — Gated Futures Basis Cash-and-Carry (Coinbase CFM Nano — No PDT, Sec. 1256):** uses `CostModel.trade_cost` + `limit_fill_price` + explicit contract rolls, must beat 4% T-bill cash hurdle net of fees.
+3. **`P4.6` *(Gated on Live `P4.5` Screen at `h=10,20,30,60`)* — On-Chain / Macro / CUSUM Regime Overlay:** strictly ablated against `regime_composite` via `unanchored_wfa` + `plateau_stability` + `G7_DSR`.
 4. **`P4.7` (Local 2× RTX 5060 Ti Shadow-Scored Advisory LLM Veto):** logs 7-field JSON briefs & scores forward IC on `factors.py` before ever granting veto power.
 5. **`P4.8` (Extreme-Day `BITX`/`BITU` Rebalancing & Cross-Asset Spreads):** pre-gated by `stationarity_screen` (`P4.0e`) before spending any `N_trials`.

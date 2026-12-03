@@ -22,6 +22,17 @@ def check_test_database_url(url: str | None) -> None:
         )
 
 
+def _worker_database_name(database: str, worker: str) -> str:
+    stem = database[:-5] if database.endswith("_test") else database
+    worker_database = f"{stem}_{worker}_test"
+    if len(worker_database.encode()) > 63:
+        raise ValueError(
+            "pytest-xdist worker database name exceeds PostgreSQL's "
+            f"63-byte limit: {worker_database!r}"
+        )
+    return worker_database
+
+
 def _use_worker_database(config: pytest.Config) -> None:
     workerinput = getattr(config, "workerinput", None)
     raw_url = os.environ.get("TEST_DATABASE_URL")
@@ -33,8 +44,7 @@ def _use_worker_database(config: pytest.Config) -> None:
         raise ValueError(f"Unexpected pytest-xdist worker id: {worker!r}")
     url = make_url(raw_url)
     database = url.database or ""
-    stem = database[:-5] if database.endswith("_test") else database
-    worker_database = f"{stem}_{worker}_test"
+    worker_database = _worker_database_name(database, worker)
     admin_url = url.set(drivername="postgresql").render_as_string(hide_password=False)
     with connect(admin_url, autocommit=True) as conn:
         exists = conn.execute(

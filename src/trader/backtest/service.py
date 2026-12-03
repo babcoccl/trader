@@ -1269,6 +1269,7 @@ def _net_of_fee_trade_returns(
     deducts its proportional share of entry fees plus its own exit fee.
     Options fills are already net of both fees and must not pass through here.
     """
+
     # Closing classification: fills carrying an explicit ``closing`` flag
     # use it; legacy ``run_weights`` fills lack the flag, and there entries
     # (including short entries, which are SELLs) always carry exactly zero

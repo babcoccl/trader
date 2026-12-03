@@ -76,6 +76,15 @@ def main() -> None:
         default=60,
         help="number of selection trials for the Deflated Sharpe Ratio",
     )
+    parser.add_argument(
+        "--wfa",
+        action="store_true",
+        help="run unanchored rolling walk-forward analysis on --strategy",
+    )
+    parser.add_argument(
+        "--plateau-grid",
+        help="JSON dict of param -> list of neighbour values for plateau stability",
+    )
     args = parser.parse_args()
 
     if args.data and args.cost:
@@ -195,22 +204,51 @@ def main() -> None:
         if args.assets
         else []
     ) or ["BTC-USD", "ETH-USD"]
-    result = service.execute_backtest(
-        BacktestParams(
-            strategy_sleeve=sleeve,
-            asset_universe=asset_universe,
-            start_date=start,
-            end_date=end,
-            starting_capital=args.capital,
-            fee_tier=args.fee_tier,
-            **({"execution_mode": args.exec_mode} if args.exec_mode else {}),
-            params=json.loads(args.params) if args.params else {},
-            combine_trend=args.combine_trend,
-            combine_core=args.combine_core,
-            core_weight=args.core_weight,
-            n_trials=args.n_trials,
-        )
+    bt_params = BacktestParams(
+        strategy_sleeve=sleeve,
+        asset_universe=asset_universe,
+        start_date=start,
+        end_date=end,
+        starting_capital=args.capital,
+        fee_tier=args.fee_tier,
+        **({"execution_mode": args.exec_mode} if args.exec_mode else {}),
+        params=json.loads(args.params) if args.params else {},
+        combine_trend=args.combine_trend,
+        combine_core=args.combine_core,
+        core_weight=args.core_weight,
+        n_trials=args.n_trials,
     )
+
+    if args.wfa or args.plateau_grid:
+        from trader.backtest import validation
+
+        if args.wfa:
+            wfa = validation.unanchored_wfa(bt_params)
+            print(
+                f"wfa: windows {wfa['n_windows']} wfe {wfa['wfe']:.2f} "
+                f"stitched_oos_cagr {wfa['stitched_oos_cagr']:.1%} "
+                f"stitched_oos_max_dd {wfa['stitched_oos_max_dd']:.1%} "
+                f"pct_positive_oos {wfa['pct_positive_oos']:.0%}"
+            )
+            if args.format == "json":
+                print(json.dumps(wfa, default=str, indent=2, allow_nan=False))
+        if args.plateau_grid:
+            grid = json.loads(args.plateau_grid)
+            plateau = validation.plateau_stability(bt_params, grid)
+            print(
+                f"plateau: combos {plateau['n_combos']} "
+                f"base_sharpe {plateau['base_sharpe']:.2f} "
+                f"median_sharpe {plateau['median_sharpe']:.2f} "
+                f"min_sharpe {plateau['min_sharpe']:.2f} "
+                f"pct_profitable {plateau['pct_profitable']:.0%} "
+                f"retention {plateau['sharpe_retention']:.2f} "
+                f"verdict {plateau['verdict']}"
+            )
+            if args.format == "json":
+                print(json.dumps(plateau, default=str, indent=2, allow_nan=False))
+        return
+
+    result = service.execute_backtest(bt_params)
     if args.format == "json":
         print(json.dumps(result.compact_summary, default=str, indent=2))
     else:

@@ -70,6 +70,7 @@ def main() -> None:
     parser.add_argument("--factors-csv", help="factors_daily.csv path")
     parser.add_argument("--ibit-options-csv", help="ibit_options_eod.csv path")
     parser.add_argument("--macro-events-csv", help="macro_events.csv path")
+    parser.add_argument("--basis-csv", help="futures_basis_daily.csv path")
     parser.add_argument("--target", choices=["return", "vrp"], default="return")
     parser.add_argument("--vol-csv", help="vol_index_daily.csv path")
     parser.add_argument(
@@ -203,6 +204,8 @@ def main() -> None:
             service.IBIT_OPTIONS_CSV = Path(args.ibit_options_csv)
         if args.macro_events_csv:
             service.MACRO_EVENTS_CSV = Path(args.macro_events_csv)
+        if args.basis_csv:
+            service.BASIS_CSV = Path(args.basis_csv)
         horizons = tuple(
             int(h.strip())
             for h in (

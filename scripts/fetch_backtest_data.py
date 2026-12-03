@@ -99,6 +99,9 @@ def main() -> int:
     )
     parser.add_argument("--vol", action="store_true", help="write vol_index_daily.csv")
     parser.add_argument(
+        "--basis", action="store_true", help="write futures_basis_daily.csv"
+    )
+    parser.add_argument(
         "--etf-csv", help="manual ETF flow CSV merged into --factors output"
     )
     args = parser.parse_args()
@@ -112,8 +115,15 @@ def main() -> int:
         write_intraday_alts()
     if args.factors:
         write_factors(Path(args.etf_csv) if args.etf_csv else None)
+    if args.basis:
+        write_basis()
     if (
-        args.vol or args.funding or args.intraday or args.intraday_alts or args.factors
+        args.vol
+        or args.funding
+        or args.intraday
+        or args.intraday_alts
+        or args.factors
+        or args.basis
     ) and not args.daily:
         return 0
     data = {sym: fetch_daily(pair) for pair, sym in PAIRS.items()}
@@ -510,6 +520,171 @@ def write_factors(etf_csv: Path | None = None, clock: Clock | None = None) -> No
                 row.append("" if v is None or math.isnan(v) else v)
             w.writerow(row)
     print(f"wrote {FACTORS_OUT} ({len(dates)} days)")
+
+
+BASIS_OUT = OUT.parent / "futures_basis_daily.csv"
+# Expired instruments live on the history host; active ones on the main
+# host. Both endpoints are public (no API key) and serve US clients.
+DERIBIT_HISTORY = "https://history.deribit.com/api/v2/public/get_instruments"
+DERIBIT_ACTIVE = "https://www.deribit.com/api/v2/public/get_instruments"
+DERIBIT_CHART = "https://www.deribit.com/api/v2/public/get_tradingview_chart_data"
+BASIS_CURRENCIES: dict[str, tuple[str, str]] = {
+    "BTC": ("BTC-USD", "BTCUSDT"),
+    "ETH": ("ETH-USD", "ETHUSDT"),
+}
+FRONT_DTE_RANGE = (15, 60)
+FRONT_DTE_TARGET = 30
+BACK_DTE_RANGE = (61, 180)
+BACK_DTE_TARGET = 90
+BASIS_CHUNK_MS = 365 * 86_400_000
+
+
+def fetch_future_instruments(currency: str) -> list[dict[str, Any]]:
+    """Expired + active dated futures for ``currency`` (public endpoints)."""
+    out: list[dict[str, Any]] = []
+    for base, expired in ((DERIBIT_HISTORY, "true"), (DERIBIT_ACTIVE, "false")):
+        payload = _get(f"{base}?currency={currency}&kind=future&expired={expired}")
+        out.extend(payload["result"])
+    return out
+
+
+def fetch_contract_closes(
+    instrument_name: str, start_ms: int, end_ms: int
+) -> dict[str, float]:
+    """{YYYY-MM-DD: close} daily closes for one Deribit future contract."""
+    rows: dict[str, float] = {}
+    while start_ms < end_ms:
+        chunk_end = min(start_ms + BASIS_CHUNK_MS, end_ms)
+        payload = _get(
+            f"{DERIBIT_CHART}?instrument_name={instrument_name}"
+            f"&start_timestamp={start_ms}&end_timestamp={chunk_end}"
+            "&resolution=1D"
+        )
+        result = payload["result"]
+        ticks = result.get("ticks") or []
+        closes = result.get("close") or []
+        if not ticks:
+            break
+        for ts, close in zip(ticks, closes, strict=True):
+            day = datetime.fromtimestamp(int(ts) / 1000, tz=UTC).strftime("%Y-%m-%d")
+            rows[day] = float(close)
+        start_ms = int(ticks[-1]) + MS_DAY
+        if len(ticks) < 1000:
+            break
+        time.sleep(0.2)
+    return rows
+
+
+def compute_daily_term_basis(
+    spot_closes: dict[str, float],
+    contracts: list[dict[str, Any]],
+    contract_closes: dict[str, dict[str, float]],
+) -> dict[str, tuple[float | None, float | None, int | None, int | None]]:
+    """Annualized front/back futures basis per UTC day.
+
+    Returns ``{day: (front_basis_ann, back_basis_ann, front_dte, back_dte)}``
+    with ``None`` legs when no contract qualifies. Only monthly-settled
+    USD-quoted contracts count. ``front_basis_ann`` uses the contract with
+    15 <= dte <= 60 nearest 30 dte; ``back_basis_ann`` uses 61 <= dte <= 180
+    nearest 90 dte, annualized as ``(F / spot - 1) * 365 / dte``.
+    """
+    monthly = [
+        c
+        for c in contracts
+        if c.get("settlement_period") == "month" and c.get("quote_currency") == "USD"
+    ]
+    out: dict[str, tuple[float | None, float | None, int | None, int | None]] = {}
+    for day, spot in sorted(spot_closes.items()):
+        if not spot or spot <= 0:
+            continue
+        d = datetime.strptime(day, "%Y-%m-%d").date()
+        candidates: list[tuple[int, float]] = []
+        for c in monthly:
+            name = str(c.get("instrument_name", ""))
+            closes = contract_closes.get(name) or {}
+            f_close = closes.get(day)
+            if f_close is None or f_close <= 0:
+                continue
+            expiry = datetime.fromtimestamp(
+                int(c["expiration_timestamp"]) / 1000, tz=UTC
+            ).date()
+            dte = (expiry - d).days
+            candidates.append((dte, f_close))
+
+        def _pick(
+            lo: int,
+            hi: int,
+            target: int,
+            candidates: list[tuple[int, float]] = candidates,
+            spot: float = spot,
+        ) -> tuple[float | None, int | None]:
+            eligible = [(dte, f) for dte, f in candidates if lo <= dte <= hi]
+            if not eligible:
+                return None, None
+            dte, f = min(eligible, key=lambda t: abs(t[0] - target))
+            return (f / spot - 1.0) * (365.0 / dte), dte
+
+        front_basis, front_dte = _pick(*FRONT_DTE_RANGE, FRONT_DTE_TARGET)
+        back_basis, back_dte = _pick(*BACK_DTE_RANGE, BACK_DTE_TARGET)
+        out[day] = (front_basis, back_basis, front_dte, back_dte)
+    return out
+
+
+def fetch_basis(
+    currency: str, clock: Clock | None = None
+) -> dict[str, tuple[float | None, float | None, int | None, int | None]]:
+    """Daily term-structure basis for one currency from public Deribit data.
+
+    Spot closes come from the same Binance daily series the backtest
+    fixture uses (``BTCUSDT``/``ETHUSDT``).
+    """
+    clock = clock or SystemClock()
+    _, binance_pair = BASIS_CURRENCIES[currency]
+    spot_rows = fetch_daily(binance_pair, clock)
+    spot_closes = {day: ohlc[3] for day, ohlc in spot_rows.items()}
+    contracts = fetch_future_instruments(currency)
+    monthly = [
+        c
+        for c in contracts
+        if c.get("settlement_period") == "month" and c.get("quote_currency") == "USD"
+    ]
+    end_ms = int(clock.now().timestamp() * 1000)
+    contract_closes: dict[str, dict[str, float]] = {}
+    for c in monthly:
+        name = str(c.get("instrument_name", ""))
+        start_ms = int(c.get("creation_timestamp", 0))
+        expiry_ms = int(c["expiration_timestamp"])
+        contract_closes[name] = fetch_contract_closes(
+            name, start_ms, min(expiry_ms, end_ms)
+        )
+        time.sleep(0.2)
+    return compute_daily_term_basis(spot_closes, contracts, contract_closes)
+
+
+def write_basis(clock: Clock | None = None) -> None:
+    """Write ``futures_basis_daily.csv`` for BTC and ETH dated futures."""
+    data = {cur: fetch_basis(cur, clock) for cur in BASIS_CURRENCIES}
+    dates = sorted({d for rows in data.values() for d in rows})
+    fields = ["date"]
+    for cur in BASIS_CURRENCIES:
+        sym = BASIS_CURRENCIES[cur][0]
+        fields += [
+            f"{sym}_front_basis_ann",
+            f"{sym}_back_basis_ann",
+            f"{sym}_front_dte",
+            f"{sym}_back_dte",
+        ]
+    BASIS_OUT.parent.mkdir(parents=True, exist_ok=True)
+    with BASIS_OUT.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(fields)
+        for day in dates:
+            row = [day]
+            for cur in BASIS_CURRENCIES:
+                vals = data[cur].get(day)
+                row += list(vals) if vals else ["", "", "", ""]
+            w.writerow(row)
+    print(f"wrote {BASIS_OUT} ({len(dates)} days)")
 
 
 if __name__ == "__main__":

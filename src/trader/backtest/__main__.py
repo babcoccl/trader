@@ -104,6 +104,7 @@ def main() -> None:
     if args.stationarity_check:
         import math
         from pathlib import Path
+        from typing import Literal
 
         import numpy as np
         import pandas as pd
@@ -127,7 +128,7 @@ def main() -> None:
                 # Unix epochs arrive as ints/floats; ``pd.to_datetime`` would
                 # read them as nanoseconds, so infer the unit from magnitude.
                 magnitude = float(raw_times.abs().median())
-                unit = (
+                unit: Literal["s", "ms", "us", "ns"] = (
                     "s"
                     if magnitude < 1e11
                     else "ms"

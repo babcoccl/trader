@@ -214,7 +214,9 @@ def unanchored_wfa(
         oos_seg = equity.iloc[w + is_days : w + is_days + oos_days]
         is_cagr = _cagr(is_seg)
         oos_cagr = _cagr(oos_seg)
-        oos_ret_segments.append(oos_seg.pct_change().dropna())
+        # Anchor on the last IS bar so the first OOS day's return is included.
+        oos_anchored = equity.iloc[w + is_days - 1 : w + is_days + oos_days]
+        oos_ret_segments.append(oos_anchored.pct_change().dropna())
         is_cagrs.append(is_cagr)
         windows.append(
             {

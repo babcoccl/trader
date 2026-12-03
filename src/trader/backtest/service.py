@@ -34,6 +34,7 @@ from trader.backtest.sleeves import (
     vol_cheap_strangle_signal,
     vol_funding_call_debit_signal,
     vol_vrp_entry_signal,
+    vol_vrp_regime_structure,
 )
 from trader.strategy import regime
 
@@ -558,6 +559,7 @@ def _run_options_meta(
     symbol: str,
     spread_multiplier: float = 1.0,
     collateral_apy: float | None = None,
+    structure_series: pd.Series | None = None,
 ) -> options_engine.OptionsRunMeta:
     cost = OptionsCostModel(
         spread_pct=float(p["spread_pct"]), spread_multiplier=spread_multiplier
@@ -567,7 +569,8 @@ def _run_options_meta(
         dvol,
         entry_signal,
         symbol=symbol,
-        structure=cast(Structure, str(p["structure"])),
+        structure=cast(Structure, str(p.get("structure", "iron_condor"))),
+        structure_series=structure_series,
         dte_days=int(p["dte_days"]),
         short_delta=float(p["short_delta"]),
         wing_delta=float(p["wing_delta"]),
@@ -765,6 +768,14 @@ def _execute_options_candidate(
                 None if max_vol_term_ratio is None else float(max_vol_term_ratio)
             ),
         )
+
+    structure_series: pd.Series | None = None
+    if sleeve == "vol_vrp_regime_options":
+        structure_series = vol_vrp_regime_structure(
+            closes,
+            uptrend_structure=str(p["uptrend_structure"]),
+            mixed_structure=str(p["mixed_structure"]),
+        )
     spot_us = options_engine.us_session_close_prices(intraday[primary], closes[primary])
     if spot_us.loc[start : params.end_date].empty:
         return _missing_data_result(
@@ -780,6 +791,7 @@ def _execute_options_candidate(
         start=start,
         end=params.end_date,
         symbol=primary,
+        structure_series=structure_series,
     )
     stress = _run_options_meta(
         spot_us,
@@ -791,10 +803,20 @@ def _execute_options_candidate(
         symbol=primary,
         spread_multiplier=2.0,
         collateral_apy=0.0,
+        structure_series=structure_series,
     )
     always_on = pd.Series(
         True, index=pd.date_range(spot_us.index[0], spot_us.index[-1], freq="D")
     )
+    unconditional_structure_series = structure_series
+    if sleeve == "vol_vrp_regime_options" and structure_series is not None:
+        # Unconditional short-vol must be apples-to-apples: every entry still
+        # opens the regime-matched structure, with downtrend mapped to the
+        # mixed structure instead of skipping.
+        unconditional_structure_series = structure_series.where(
+            structure_series.notna() & (structure_series != ""),
+            str(p["mixed_structure"]),
+        )
     unconditional = _run_options_meta(
         spot_us,
         dvol,
@@ -804,11 +826,30 @@ def _execute_options_candidate(
         end=params.end_date,
         symbol=primary,
         collateral_apy=0.0,
+        structure_series=unconditional_structure_series,
     )
 
-    cycle_table = _single_cycle_table(
-        spot_us, dvol, p, end=params.end_date, symbol=primary
-    )
+    if sleeve == "vol_vrp_regime_options" and structure_series is not None:
+        # Regime-matched placebo table: each hypothetical single cycle uses
+        # the structure the gate would have actually opened that day —
+        # uptrend structure on shifted uptrend dates, mixed structure on all
+        # other dates — so options_gate_placebo tests the true entry gate.
+        p_up = {**p, "structure": str(p["uptrend_structure"])}
+        p_mixed = {**p, "structure": str(p["mixed_structure"])}
+        table_up = _single_cycle_table(
+            spot_us, dvol, p_up, end=params.end_date, symbol=primary
+        )
+        table_mixed = _single_cycle_table(
+            spot_us, dvol, p_mixed, end=params.end_date, symbol=primary
+        )
+        shifted_struct = structure_series.shift(1).reindex(table_up.index)
+        use_up = (shifted_struct == str(p["uptrend_structure"])).fillna(False)
+        cycle_table = table_mixed.copy()
+        cycle_table[use_up.to_numpy(dtype=bool)] = table_up[use_up.to_numpy(dtype=bool)]
+    else:
+        cycle_table = _single_cycle_table(
+            spot_us, dvol, p, end=params.end_date, symbol=primary
+        )
     entry_mask = meta.entry_mask.reindex(cycle_table.index).fillna(False).astype(bool)
     p_gate = options_gate_placebo(
         cycle_table, entry_mask, int(p["dte_days"]), n_runs=500

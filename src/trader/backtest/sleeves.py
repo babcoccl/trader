@@ -303,6 +303,23 @@ def vol_vrp_entry_signal(
     return ok.fillna(False).astype(bool)
 
 
+def vol_vrp_regime_structure(
+    closes: pd.DataFrame,
+    *,
+    uptrend_structure: str = "put_credit",
+    mixed_structure: str = "iron_condor",
+) -> pd.Series:
+    """Unshifted daily option structure mapped from BTC-anchored trend regime.
+    ``uptrend`` -> ``uptrend_structure``, ``mixed`` -> ``mixed_structure``,
+    ``downtrend`` -> None. Engine shifts by 1 for strict causality.
+    """
+    labels = rules_on(regime_anchor(closes)).map(regime.trend)
+    out = pd.Series(None, index=closes.index, dtype=object)
+    out[labels == "uptrend"] = uptrend_structure
+    out[labels == "mixed"] = mixed_structure
+    return out
+
+
 def vol_funding_call_debit_signal(
     closes: pd.DataFrame,
     funding: pd.DataFrame,
@@ -737,6 +754,40 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
         },
         "bounds": {
             "structure": ["iron_condor", "put_credit", "call_credit"],
+            "dte_days": [7, 14],
+            "short_delta": [0.15, 0.30],
+            "wing_delta": [0.05, 0.15],
+            "max_loss_pct": [0.01, 0.05],
+            "min_dvol": [0.25, 0.70],
+            "min_dvol_pct": [0.0, 0.90],
+            "dvol_pct_lookback": [60, 504],
+            "max_vol_term_ratio": [0.90, 1.50],
+            "collateral_apy": [0.0, 0.05],
+        },
+    },
+    "vol_vrp_regime_options": {
+        "label": "Regime-matched VRP options (put credit / iron condor)",
+        "kind": "options",
+        "requires": ["intraday", "vol_index"],
+        "defaults": {
+            "uptrend_structure": "put_credit",
+            "mixed_structure": "iron_condor",
+            "allowed_regimes": "uptrend,mixed",
+            "dte_days": 7,
+            "short_delta": 0.20,
+            "wing_delta": 0.10,
+            "max_loss_pct": 0.05,
+            "take_profit_pct": 0.50,
+            "min_dvol": 0.45,
+            "min_dvol_pct": 0.50,
+            "dvol_pct_lookback": 252,
+            "max_vol_term_ratio": None,
+            "spread_pct": 0.06,
+            "collateral_apy": 0.04,
+        },
+        "bounds": {
+            "uptrend_structure": ["put_credit", "iron_condor", "call_credit"],
+            "mixed_structure": ["iron_condor", "put_credit", "call_credit"],
             "dte_days": [7, 14],
             "short_delta": [0.15, 0.30],
             "wing_delta": [0.05, 0.15],

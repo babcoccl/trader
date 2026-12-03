@@ -85,7 +85,61 @@ def main() -> None:
         "--plateau-grid",
         help="JSON dict of param -> list of neighbour values for plateau stability",
     )
+    parser.add_argument(
+        "--stationarity-check",
+        action="store_true",
+        help="run the stationarity pre-gate on a log price spread (compact JSON)",
+    )
+    parser.add_argument(
+        "--csv",
+        help="CSV path for --stationarity-check (default: bundled btc_eth_daily.csv)",
+    )
+    parser.add_argument(
+        "--cols",
+        help="column pair '<col_a>,<col_b>' for --stationarity-check "
+        "(default: BTC-USD_close,ETH-USD_close; spread is log(col_b/col_a))",
+    )
     args = parser.parse_args()
+
+    if args.stationarity_check:
+        import math
+        from pathlib import Path
+
+        import numpy as np
+        import pandas as pd
+
+        from trader.backtest.stationarity import stationarity_screen
+
+        csv_path = args.csv or str(
+            Path(__file__).resolve().parent / "data" / "btc_eth_daily.csv"
+        )
+        col_a, col_b = (args.cols or "BTC-USD_close,ETH-USD_close").split(",")
+        frame = pd.read_csv(csv_path)
+        spread = pd.Series(
+            np.log(frame[col_b.strip()].to_numpy(dtype=np.float64))
+            - np.log(frame[col_a.strip()].to_numpy(dtype=np.float64)),
+            name=f"log({col_b.strip()}/{col_a.strip()})",
+        )
+        screen = stationarity_screen(spread, name=str(spread.name or "spread"))
+        # ``float('inf')`` half-life (no mean reversion) is not valid strict
+        # JSON; emit ``null`` for non-finite floats instead.
+        screen = {
+            key: (
+                value
+                if not (isinstance(value, float) and not math.isfinite(value))
+                else None
+            )
+            for key, value in screen.items()
+        }
+        print(
+            json.dumps(
+                screen,
+                default=str,
+                indent=2 if args.format == "json" else None,
+                allow_nan=False,
+            )
+        )
+        return
 
     if args.data and args.cost:
         _legacy(args)

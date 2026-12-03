@@ -41,6 +41,8 @@ def _digest_session(
     ]
     if mark is not None:
         scalars_results.append(closed_rows)
+    # P4.2b: no vrp_regime_options marks in these tests.
+    scalars_results.append(MagicMock(first=MagicMock(return_value=None)))
     sess.scalars.side_effect = scalars_results
     sess.scalar.side_effect = [
         None,  # first EquitySnapshot

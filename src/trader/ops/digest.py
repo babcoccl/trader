@@ -42,10 +42,12 @@ log = logging.getLogger(__name__)
 DEFAULT_DIGEST_TIME = "00:30"
 
 
-def _vrp_condor_summary(session: Session, day: date) -> dict[str, Any] | None:
+def _vrp_condor_summary(
+    session: Session, day: date, sleeve: str = "vrp_condor"
+) -> dict[str, Any] | None:
     mark = session.scalars(
         select(ShadowMark)
-        .where(ShadowMark.sleeve == "vrp_condor", ShadowMark.day <= day)
+        .where(ShadowMark.sleeve == sleeve, ShadowMark.day <= day)
         .order_by(ShadowMark.day.desc(), ShadowMark.id.desc())
         .limit(1)
     ).first()
@@ -54,14 +56,14 @@ def _vrp_condor_summary(session: Session, day: date) -> dict[str, Any] | None:
     closed = list(
         session.scalars(
             select(ShadowTrade).where(
-                ShadowTrade.sleeve == "vrp_condor",
+                ShadowTrade.sleeve == sleeve,
                 ShadowTrade.closed_at.is_not(None),
             )
         )
     )
     wins = sum(1 for t in closed if (t.pnl_usd or Decimal(0)) > Decimal(0))
     losses = sum(1 for t in closed if (t.pnl_usd or Decimal(0)) <= Decimal(0))
-    return {
+    summary: dict[str, Any] = {
         "day": mark.day.isoformat(),
         "equity_usd": str(mark.equity_usd),
         "status": "open" if mark.open_trades > 0 else "flat",
@@ -70,6 +72,12 @@ def _vrp_condor_summary(session: Session, day: date) -> dict[str, Any] | None:
         "losses": losses,
         "note": mark.note,
     }
+    details = mark.details or {}
+    if "quit_dd_breached" in details:
+        summary["quit_dd_breached"] = bool(details["quit_dd_breached"])
+    if "drawdown_from_peak" in details:
+        summary["drawdown_from_peak"] = details["drawdown_from_peak"]
+    return summary
 
 
 def _digest_time(session: Session) -> tuple[int, int]:
@@ -387,14 +395,19 @@ def build(session: Session, day: date) -> Digest:
     ] or ["- No alarms."]
     lines.append("")
 
-    vrp_summary = _vrp_condor_summary(session, day)
-    if vrp_summary is not None:
-        lines.append("## Options shadow (vrp_condor)")
+    vrp_summaries: dict[str, dict[str, Any]] = {}
+    for sleeve_name in ("vrp_condor", "vrp_regime_options"):
+        summary = _vrp_condor_summary(session, day, sleeve=sleeve_name)
+        if summary is None:
+            continue
+        vrp_summaries[sleeve_name] = summary
+        lines.append(f"## Options shadow ({sleeve_name})")
+        quit_alert = " | QUIT_DD ALERT" if summary.get("quit_dd_breached") else ""
         lines.append(
-            f"- Equity: {_money(Decimal(vrp_summary['equity_usd']))} | "
-            f"Status: {vrp_summary['status']} | "
-            f"Closed: {vrp_summary['wins']}W/{vrp_summary['losses']}L | "
-            f"{vrp_summary['note']}"
+            f"- Equity: {_money(Decimal(summary['equity_usd']))} | "
+            f"Status: {summary['status']} | "
+            f"Closed: {summary['wins']}W/{summary['losses']}L | "
+            f"{summary['note']}{quit_alert}"
         )
         lines.append("")
 
@@ -424,8 +437,8 @@ def build(session: Session, day: date) -> Digest:
         "fees": {ccy: str(fee) for ccy, fee in fees_by_ccy.items()},
         "alarms_raised": alarms_raised,
     }
-    if vrp_summary is not None:
-        stats["vrp_condor"] = vrp_summary
+    for sleeve_name, summary in vrp_summaries.items():
+        stats[sleeve_name] = summary
 
     row = session.scalar(select(Digest).where(Digest.day == day))
     if row is None:

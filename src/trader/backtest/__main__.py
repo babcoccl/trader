@@ -117,12 +117,17 @@ def main() -> None:
         frame = pd.read_csv(csv_path)
         # Normalize row order: ADF/OU regressions are defined on
         # oldest-to-newest observations, so a newest-first CSV must not
-        # silently invert the lag structure.
-        if "date" in frame.columns:
-            frame = frame.sort_values("date").reset_index(drop=True)
+        # silently invert the lag structure. Parse the timestamp column as a
+        # DatetimeIndex so the screen can convert bar-unit half-life to days.
+        time_col = next((c for c in ("date", "timestamp") if c in frame.columns), None)
+        index: pd.DatetimeIndex | None = None
+        if time_col is not None:
+            frame = frame.sort_values(time_col).reset_index(drop=True)
+            index = pd.DatetimeIndex(pd.to_datetime(frame[time_col]))
         spread = pd.Series(
             np.log(frame[col_b.strip()].to_numpy(dtype=np.float64))
             - np.log(frame[col_a.strip()].to_numpy(dtype=np.float64)),
+            index=index,
             name=f"log({col_b.strip()}/{col_a.strip()})",
         )
         screen = stationarity_screen(spread, name=str(spread.name or "spread"))

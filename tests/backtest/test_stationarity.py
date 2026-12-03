@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from trader.backtest.stationarity import (
     adf_test,
@@ -76,3 +77,26 @@ def test_non_finite_values_are_filtered() -> None:
     dirty_result = adf_test(dirty)
     assert dirty_result["adf_t"] == clean["adf_t"]
     assert dirty_result["n_obs"] == clean["n_obs"]
+
+
+def test_hourly_datetime_index_half_life_converts_to_days() -> None:
+    """An hourly OU series with a ~5-day half-life (~120 hourly bars) must
+    convert to ~5 days and pass the 2-60 day window, not be rejected as
+    120 > 60 bars."""
+    rng = np.random.default_rng(42)
+    n = 8000
+    eps = rng.standard_normal(n)
+    phi = 0.99423  # half-life ~120 hourly bars ~ 5 days
+    y = np.zeros(n)
+    for t in range(1, n):
+        y[t] = phi * y[t - 1] + eps[t]
+    index = pd.date_range("2024-01-01", periods=n, freq="h")
+    screen = stationarity_screen(pd.Series(y, index=index), name="hourly_ou")
+
+    assert screen["bar_days"] == pytest.approx(1 / 24)
+    assert screen["half_life"] == pytest.approx(
+        screen["half_life_bars"] * (1 / 24), rel=1e-9
+    )
+    assert 2.0 <= screen["half_life"] <= 60.0
+    assert screen["half_life_bars"] > 60.0
+    assert screen["verdict"] == "PASS"

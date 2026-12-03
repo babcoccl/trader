@@ -133,7 +133,23 @@ def stationarity_screen(
     )
     adf = adf_test(values, lags=lags)
     hurst = hurst_exponent(values, max_lag=max_lag)
-    half_life = ou_half_life(values)
+    # ``ou_half_life`` is in bar units; the pass window is in days, so convert
+    # using the median bar spacing when the index carries timestamps.
+    bar_days = 1.0
+    if (
+        isinstance(series, pd.Series)
+        and isinstance(series.index, pd.DatetimeIndex)
+        and len(series.index) >= 2
+    ):
+        spacing = (
+            float(series.index.to_series().diff().dt.total_seconds().median()) / 86400.0
+        )
+        if math.isfinite(spacing) and spacing > 0:
+            bar_days = spacing
+    half_life_bars = ou_half_life(values)
+    half_life = (
+        half_life_bars * bar_days if math.isfinite(half_life_bars) else float("inf")
+    )
     passed = bool(
         adf["is_stationary_5pct"]
         and hurst < 0.50
@@ -148,6 +164,8 @@ def stationarity_screen(
         "adf_crit_5pct": ADF_CRIT_5PCT,
         "hurst": hurst,
         "half_life": half_life,
+        "half_life_bars": half_life_bars,
+        "bar_days": bar_days,
         "n_obs": adf["n_obs"],
         "min_half_life": min_half_life,
         "max_half_life": max_half_life,

@@ -115,3 +115,42 @@ def test_evaluate_validates_weights() -> None:
         evaluate_portfolio({"a": eq}, weights={"a": 0.0})
     with pytest.raises(ValueError, match="missing"):
         evaluate_portfolio({"a": eq, "b": eq.copy()}, weights={"a": 1.0})
+
+
+def test_evaluate_clamps_to_shared_overlap() -> None:
+    idx_a = pd.date_range("2024-01-01", periods=200, freq="D")
+    idx_b = pd.date_range("2024-03-01", periods=200, freq="D")
+    eq_a = pd.Series(np.linspace(1.0, 1.4, 200), index=idx_a)
+    eq_b = pd.Series(np.linspace(1.0, 1.3, 200), index=idx_b)
+    out = evaluate_portfolio({"a": eq_a, "b": eq_b})
+    assert out["start"] == "2024-03-02"  # first day after pct_change dropna
+    assert out["end"] == "2024-07-18"  # min end: sleeve a ends 2024-07-18
+    assert out["n_days"] == 139  # 140 overlap days minus first pct_change
+
+
+def test_evaluate_dedupes_intraday_timestamps() -> None:
+    idx_daily = pd.date_range("2024-01-01", periods=100, freq="D")
+    eq_daily = pd.Series(np.linspace(1.0, 1.3, 100), index=idx_daily)
+    # Intraday sleeve: several bars per date, all sharing the same date.
+    intra_times = []
+    values = []
+    equity = 1.0
+    for day in idx_daily:
+        for hour in (0, 8, 16):
+            equity *= 1.0005
+            intra_times.append(day + pd.Timedelta(hours=hour))
+            values.append(equity)
+    eq_intra = pd.Series(values, index=pd.DatetimeIndex(intra_times))
+    out = evaluate_portfolio({"daily": eq_daily, "intra": eq_intra})
+    assert out["n_days"] > 0
+
+
+def test_weekday_only_series_not_misannualized() -> None:
+    idx = pd.bdate_range("2023-01-02", periods=260)
+    rets = pd.Series(np.full(260, 0.001), index=idx)
+    eq = (1.0 + rets).cumprod()
+    out = evaluate_portfolio({"weekday": eq})
+    port = out["portfolio"]
+    # 0.1% per weekday over ~260 weekdays is ~29.6% over one calendar year,
+    # so CAGR should be near 29.6%, not the 44% a 365-period year implies.
+    assert port["cagr"] == pytest.approx(1.001**260 - 1.0, rel=0.05)

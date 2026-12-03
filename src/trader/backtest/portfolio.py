@@ -104,12 +104,27 @@ def live_incubation_cone(
     }
 
 
-def _series_metrics(
-    r_port: pd.Series, periods_per_year: float = PERIODS_PER_YEAR
-) -> dict[str, float]:
+def _infer_periods_per_year(index: pd.Index) -> float:
+    """Observations-per-year implied by the calendar span of the index.
+
+    Weekday-only series (e.g. options session marks, which omit weekends)
+    yield ~260 rather than 365, so annualized metrics are not exaggerated.
+    """
+    n = len(index)
+    if n < 2:
+        return PERIODS_PER_YEAR
+    elapsed_days = (index[-1] - index[0]).days
+    if elapsed_days <= 0:
+        return PERIODS_PER_YEAR
+    return float(365.25 * (n - 1) / elapsed_days)
+
+
+def _series_metrics(r_port: pd.Series) -> dict[str, float]:
     eq = (1.0 + r_port).cumprod()
     n = len(r_port)
-    years = n / periods_per_year
+    periods_per_year = _infer_periods_per_year(r_port.index)
+    elapsed_days = (r_port.index[-1] - r_port.index[0]).days if n > 1 else 0
+    years = elapsed_days / 365.25
     total = float(eq.iloc[-1]) if n else 1.0
     cagr = float(total ** (1.0 / years) - 1.0) if years > 0 and total > 0 else -1.0
     max_dd = float((eq / eq.cummax() - 1.0).min()) if n else 0.0

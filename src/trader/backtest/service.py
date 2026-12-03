@@ -24,6 +24,7 @@ from trader.api.schemas import (
     BacktestTrade,
 )
 from trader.backtest import engine, options_engine, subsidy
+from trader.backtest import stats as bt_stats
 from trader.backtest.costs import CostModel, OptionsCostModel
 from trader.backtest.options_engine import Structure
 from trader.backtest.sleeves import (
@@ -1272,6 +1273,7 @@ def _missing_data_result(params: BacktestParams, message: str) -> BacktestResult
             "G4_ADV1_SURVIVAL": "FAIL",
             "G5_CADENCE": "INFO",
             "G6_PLACEBO": "INFO",
+            "G7_DSR": "INFO",
         },
     }
     return BacktestResult(
@@ -1310,6 +1312,12 @@ def _split_stats(
                 "win_rate",
                 "avg_trade_bps",
                 "fee_drag_yr",
+                "sortino",
+                "cvar_99",
+                "skewness",
+                "excess_kurtosis",
+                "top5_pnl_share",
+                "max_trade_pnl_share",
             )
         }
     # stats() derives periods-per-year from the index spacing, so daily and
@@ -1357,6 +1365,23 @@ def _split_stats(
     )
     if not np.isfinite(stats["sharpe"]):
         stats["sharpe"] = 0.0
+    split_rets = result.equity.loc[start:end].pct_change().dropna()
+    periods_per_year = len(split_rets) / years if years > 0 else 0.0
+    tail = bt_stats.tail_risk_metrics(
+        split_rets.to_numpy(dtype=float), periods_per_year
+    )
+    moments = bt_stats.return_moments(split_rets.to_numpy(dtype=float))
+    concentration = bt_stats.trade_concentration([float(t["pnl"]) for t in sells])
+    stats.update(
+        {
+            "sortino": tail["sortino"],
+            "cvar_99": tail["cvar_99"],
+            "skewness": moments["skewness"],
+            "excess_kurtosis": moments["excess_kurtosis"],
+            "top5_pnl_share": concentration["top5_pnl_share"],
+            "max_trade_pnl_share": concentration["max_trade_pnl_share"],
+        }
+    )
     return stats
 
 
@@ -1646,6 +1671,45 @@ def _compact(
         )
         placebo_p = metrics["p_gate"]
 
+    # Deflated Sharpe Ratio on the OOS equity return series, Davey Monte
+    # Carlo over OOS per-trade returns, and overfitting heuristics.
+    oos_eq_rets = metric_result.equity.loc[oos_start:].pct_change().dropna()
+    dsr_info = bt_stats.deflated_sharpe_ratio(
+        oos_eq_rets.to_numpy(dtype=float), n_trials=params.n_trials
+    )
+    oos_trades = [t for t in result.trades if t["date"] >= pd.Timestamp(oos_start)]
+    oos_closing = _closing_fills(oos_trades)
+    nav_equity = result.nav_equity if result.nav_equity is not None else result.equity
+    lagged_nav = nav_equity.shift(1)
+    oos_trade_rets: list[float] = []
+    for t in oos_closing:
+        nav = lagged_nav.get(t["date"])
+        if nav is None or pd.isna(nav) or nav <= 0:
+            nav = float(nav_equity.loc[t["date"]])
+        if nav and nav > 0:
+            oos_trade_rets.append(float(t["pnl"]) / float(nav))
+    oos_years = _elapsed_years(equity.loc[oos_start:].index)
+    oos_trades_per_yr = len(oos_closing) / oos_years if oos_years > 0 else 0.0
+    mc_info = bt_stats.monte_carlo_trades(
+        oos_trade_rets,
+        trades_per_year=oos_trades_per_yr,
+        hist_max_dd=splits[oos_split]["max_dd"],
+    )
+    is_split = "is_2021_2023" if options_payload is not None else "is_2018_2021"
+    overfit_warnings: list[str] = []
+    if splits[is_split].get("sharpe", 0.0) > 3.0:
+        overfit_warnings.append("IS_SHARPE_GT_3")
+    if splits[oos_split].get("top5_pnl_share", 0.0) > 0.65 and len(oos_closing) >= 5:
+        overfit_warnings.append("HIGH_CONCENTRATION_TOP5")
+    if len(params.params) > 5 and len(oos_closing) < 500:
+        overfit_warnings.append("HIGH_PARAM_DENSITY")
+    if params.n_trials <= 1:
+        gates["G7_DSR"] = "INFO"
+    elif dsr_info["dsr"] >= 0.95:
+        gates["G7_DSR"] = "PASS"
+    else:
+        gates["G7_DSR"] = "FAIL"
+
     compact = {
         "strategy": params.strategy_sleeve,
         "fee_tier": tier,
@@ -1661,6 +1725,9 @@ def _compact(
         "oos_yearly": yearly,
         "asset_contrib": asset_contrib,
         "placebo_p": placebo_p,
+        "dsr": dsr_info,
+        "monte_carlo": mc_info,
+        "overfit_warnings": overfit_warnings,
         "gates": gates,
     }
 
@@ -1908,6 +1975,29 @@ def _report(compact: dict[str, Any]) -> str:
             f"(core {c['core_oos_calmar']:.2f}, delta {c['calmar_delta']:+.2f}) "
             f"corr {c['oos_corr']:.2f}"
         )
+    if "dsr" in compact:
+        oos_r = s[split_names[1]]
+        d = compact["dsr"]
+        rows.append(
+            f"forensics: sortino {oos_r.get('sortino', 0.0):.2f} "
+            f"cvar99 {oos_r.get('cvar_99', 0.0):.2%} "
+            f"skew {oos_r.get('skewness', 0.0):.2f} "
+            f"kurt {oos_r.get('excess_kurtosis', 0.0):.2f} "
+            f"top5 {oos_r.get('top5_pnl_share', 0.0):.0%} "
+            f"dsr {d['dsr']:.3f} (N={int(d['n_trials'])})"
+        )
+        mc = compact["monte_carlo"]
+        if mc["mc_sufficient"]:
+            rows.append(
+                f"monte_carlo: med_ret {mc['mc_median_ret']:.1%} "
+                f"med_dd {mc['mc_median_dd']:.1%} dd95 {mc['mc_dd95']:.1%} "
+                f"ruin40 {mc['mc_ruin_prob']:.1%} "
+                f"quit_dd {mc['quit_dd_limit']:.1%}"
+            )
+        else:
+            rows.append("monte_carlo: insufficient")
+        if compact.get("overfit_warnings"):
+            rows.append("warnings: " + ", ".join(compact["overfit_warnings"]))
     rows.append("gates: " + ", ".join(f"{k}={v}" for k, v in g.items()))
     rows.append("")
     rows.append(

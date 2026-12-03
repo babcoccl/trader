@@ -24,6 +24,7 @@ EXPECTED_GATES = {
     "G4_ADV1_SURVIVAL",
     "G5_CADENCE",
     "G6_PLACEBO",
+    "G7_DSR",
 }
 
 

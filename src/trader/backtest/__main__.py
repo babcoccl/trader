@@ -70,6 +70,12 @@ def main() -> None:
     parser.add_argument("--factors-csv", help="factors_daily.csv path")
     parser.add_argument("--target", choices=["return", "vrp"], default="return")
     parser.add_argument("--vol-csv", help="vol_index_daily.csv path")
+    parser.add_argument(
+        "--n-trials",
+        type=int,
+        default=60,
+        help="number of selection trials for the Deflated Sharpe Ratio",
+    )
     args = parser.parse_args()
 
     if args.data and args.cost:
@@ -167,6 +173,7 @@ def main() -> None:
                     combine_trend=args.combine_trend,
                     combine_core=args.combine_core,
                     core_weight=args.core_weight,
+                    n_trials=args.n_trials,
                 )
             )
         )
@@ -201,6 +208,7 @@ def main() -> None:
             combine_trend=args.combine_trend,
             combine_core=args.combine_core,
             core_weight=args.core_weight,
+            n_trials=args.n_trials,
         )
     )
     if args.format == "json":

@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from trader.backtest import service
+from trader.backtest import stats as bt_stats
 from trader.strategy import regime
 from trader.strategy.sleeves import rules_on
 
@@ -587,8 +588,21 @@ def run_board(
                         "oos_q5_q1_bps": _clean(_spread(oos_s)),
                         "full_ic": _clean(stats["full"]["ic"]),
                         "verdict": verdict,
+                        "oos_p": _clean(
+                            bt_stats.two_sided_normal_p(float(oos_s["t_eff"]))
+                        ),
+                        "oos_q": None,
                     }
                 )
+    # Benjamini-Hochberg FDR across every row of this board run; a PASS
+    # verdict only stands when the row's q-value clears 0.10.
+    q_vals = bt_stats.benjamini_hochberg_fdr([r["oos_p"] for r in rows])
+    for r, q in zip(rows, q_vals, strict=True):
+        r["oos_q"] = _clean(q)
+        if r["verdict"] == "PASS" and not (
+            r["oos_q"] is not None and float(r["oos_q"]) <= 0.10
+        ):
+            r["verdict"] = "WATCH"
     return rows
 
 
@@ -680,14 +694,16 @@ def render_compact(
     )
     spread_label = "oos_q5-q1(vol_pts)" if target == "vrp" else "oos_q5-q1(bps)"
     lines = [
-        f"factor | asset | h | is_ic | oos_ic | oos_t_eff | {spread_label} | verdict",
-        "---|---|---|---|---|---|---|---",
+        f"factor | asset | h | is_ic | oos_ic | oos_t_eff | oos_q | "
+        f"{spread_label} | verdict",
+        "---|---|---|---|---|---|---|---|---",
     ]
     for r in ranked[:top]:
         lines.append(
             f"{r['factor']} | {r['asset']} | {r['h']} | "
             f"{_fmt(r['is_ic'])} | {_fmt(r['oos_ic'])} | "
-            f"{_fmt(r['oos_t_eff'], 2)} | {_fmt(r['oos_q5_q1_bps'], 1)} | "
+            f"{_fmt(r['oos_t_eff'], 2)} | {_fmt(r['oos_q'], 3)} | "
+            f"{_fmt(r['oos_q5_q1_bps'], 1)} | "
             f"{r['verdict']}"
         )
     opens, closes = load_prices()

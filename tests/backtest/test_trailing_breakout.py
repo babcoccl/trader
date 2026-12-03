@@ -246,3 +246,133 @@ def test_invalid_exit_mode_raises() -> None:
             COST,
             exit_mode="bogus",  # type: ignore[arg-type]
         )
+
+
+def test_invalid_entry_mode_raises() -> None:
+    df = _flat_4h(25)
+    with pytest.raises(ValueError, match="unknown entry_mode"):
+        engine.run_intraday_vol_breakout_perp(
+            {"ETH-USD": df},
+            COST,
+            entry_mode="bogus",  # type: ignore[arg-type]
+        )
+
+
+def _timeout_breakout_frame() -> pd.DataFrame:
+    df = _flat_4h(35, price=100.0, half_range=0.5)
+    df.iloc[20] = [100.0, 103.5, 100.0, 103.0]
+    for i in range(21, 27):
+        df.iloc[i] = [103.0, 103.1, 102.9, 103.0]
+    return df
+
+
+def test_max_hold_exit_uses_close_and_taker_fee() -> None:
+    df = _timeout_breakout_frame()
+
+    res = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df},
+        COST,
+        entry_mode="close_confirm",
+        exit_mode="fixed_tp",
+        allow_short=False,
+        stop_atr_mult=1.0,
+        max_hold_bars=2,
+        entry_slippage_bps=0.0,
+    )
+
+    exit_trade = next(t for t in res.trades if t["closing"])
+    assert exit_trade["date"] == df.index[22]
+    assert exit_trade["price"] == pytest.approx(103.0)
+    assert exit_trade["fee"] == pytest.approx(
+        exit_trade["size"] * 103.0 * (COST.taker_fee + COST.slippage)
+    )
+
+
+def test_breakout_funding_missing_date_is_flat_and_positive_rate_costs_long() -> None:
+    df = _timeout_breakout_frame()
+    kwargs = dict(
+        entry_mode="close_confirm",
+        exit_mode="fixed_tp",
+        allow_short=False,
+        stop_atr_mult=1.0,
+        max_hold_bars=4,
+        entry_slippage_bps=0.0,
+    )
+
+    unfunded = engine.run_intraday_vol_breakout_perp({"ETH-USD": df}, COST, **kwargs)
+    missing_dates = pd.DataFrame(
+        {"ETH-USD": [0.001]}, index=pd.DatetimeIndex(["1999-01-01"])
+    )
+    missing = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df}, COST, funding_daily=missing_dates, **kwargs
+    )
+    funding_idx = pd.date_range("2024-01-01", periods=10, freq="D")
+    funded = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df},
+        COST,
+        funding_daily=pd.DataFrame({"ETH-USD": 0.001}, index=funding_idx),
+        **kwargs,
+    )
+
+    pd.testing.assert_series_equal(missing.equity, unfunded.equity)
+    assert funded.equity.iloc[-1] < unfunded.equity.iloc[-1]
+
+
+def test_false_daily_gate_blocks_breakout_entries() -> None:
+    df = _timeout_breakout_frame()
+    kwargs = dict(
+        entry_mode="close_confirm",
+        allow_short=False,
+        entry_slippage_bps=0.0,
+    )
+    ungated = engine.run_intraday_vol_breakout_perp({"ETH-USD": df}, COST, **kwargs)
+    gate = pd.Series(False, index=pd.date_range("2023-12-01", periods=90, freq="D"))
+    gated = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df}, COST, daily_gate=gate, **kwargs
+    )
+
+    assert ungated.trades
+    assert gated.trades == []
+
+
+def test_simultaneous_long_entries_stop_when_cash_is_exhausted() -> None:
+    def triggered(symbol: str) -> pd.DataFrame:
+        df = _flat_4h(25, price=100.0, half_range=0.5)
+        df.iloc[20] = [100.0, 103.5, 100.0, 103.0]
+        return df
+
+    bars = {f"A{i}-USD": triggered(f"A{i}-USD") for i in range(5)}
+    res = engine.run_intraday_vol_breakout_perp(
+        bars,
+        COST,
+        entry_mode="close_confirm",
+        allow_short=False,
+        max_weight=0.25,
+        entry_slippage_bps=0.0,
+    )
+
+    entries = [t for t in res.trades if not t["closing"]]
+    assert len(entries) == 4
+    assert len({t["symbol"] for t in entries}) == 4
+
+
+def test_position_survives_symbol_frame_end_without_keyerror() -> None:
+    eth = _flat_4h(23, price=100.0, half_range=0.5, start="2024-01-01")
+    eth.iloc[20] = [100.0, 103.5, 100.0, 103.0]
+    eth.iloc[21] = [103.0, 103.1, 102.9, 103.0]
+    eth.iloc[22] = [103.0, 103.1, 102.9, 103.0]
+    sol = _flat_4h(10, price=50.0, half_range=0.25, start="2024-01-10")
+
+    res = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": eth, "SOL-USD": sol},
+        COST,
+        entry_mode="close_confirm",
+        exit_mode="fixed_tp",
+        allow_short=False,
+        entry_slippage_bps=0.0,
+        max_hold_bars=20,
+    )
+
+    assert len(res.equity) == len(eth.index.union(sol.index))
+    assert res.equity.notna().all()
+    assert any(t["symbol"] == "ETH-USD" and not t["closing"] for t in res.trades)

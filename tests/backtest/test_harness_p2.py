@@ -7,7 +7,7 @@ import pytest
 from trader.api.schemas import BacktestParams
 from trader.backtest import engine, service
 from trader.backtest.costs import CostModel
-from trader.backtest.sleeves import FUNDING_INTERVALS_PER_DAY
+from trader.backtest.sleeves import CANDIDATE_PRESETS, FUNDING_INTERVALS_PER_DAY
 
 
 def _params(**kw) -> BacktestParams:
@@ -394,3 +394,358 @@ def test_regime_composite_baseline_unchanged() -> None:
     assert oos["cagr"] == pytest.approx(0.212116, abs=1e-4)
     assert oos["sharpe"] == pytest.approx(1.089334, abs=1e-3)
     assert oos["max_dd"] == pytest.approx(-0.221872, abs=1e-4)
+
+
+def test_candidate_rejects_unknown_or_empty_asset_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opens, closes = _flat_fixture()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    monkeypatch.setattr(service, "load_funding", lambda *a, **k: pd.DataFrame())
+
+    with pytest.raises(ValueError, match="none of the requested assets"):
+        service.execute_backtest(
+            _params(
+                strategy_sleeve="regime_composite",
+                asset_universe=["SOL-USD"],
+                start_date="2024-01-01",
+                end_date="2024-01-30",
+            )
+        )
+
+    with pytest.raises(ValueError, match="no price data between"):
+        service.execute_backtest(
+            _params(
+                strategy_sleeve="regime_composite",
+                start_date="2025-01-01",
+                end_date="2025-01-30",
+            )
+        )
+
+
+def _hourly_bars(
+    start: str = "2024-01-01", periods: int = 96, price: float = 100.0
+) -> pd.DataFrame:
+    idx = pd.date_range(start, periods=periods, freq="h")
+    close = pd.Series(price, index=idx)
+    return pd.DataFrame(
+        {"open": close, "high": close * 1.001, "low": close * 0.999, "close": close},
+        index=idx,
+    )
+
+
+def _patch_intraday_inputs(
+    monkeypatch: pytest.MonkeyPatch, intraday: dict[str, pd.DataFrame]
+) -> None:
+    opens, closes = _flat_fixture()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    monkeypatch.setattr(service, "load_intraday", lambda *a, **k: intraday)
+    monkeypatch.setattr(service, "load_funding", lambda *a, **k: pd.DataFrame())
+    monkeypatch.setattr(service, "load_factors", lambda *a, **k: pd.DataFrame())
+
+
+def test_candidate_reports_empty_intraday_bars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty = _hourly_bars().iloc[0:0]
+    _patch_intraday_inputs(monkeypatch, {"BTC-USD": empty})
+    missing = service.execute_backtest(
+        _params(
+            strategy_sleeve="intraday_flush_mr",
+            start_date="2024-01-01",
+            end_date="2024-01-04",
+        )
+    )
+    assert missing.compact_summary["data_status"] == "missing"
+    assert "no intraday bars between" in missing.compact_summary["message"]
+
+
+def test_candidate_intraday_regime_filter_validation_and_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_intraday_inputs(monkeypatch, {"BTC-USD": _hourly_bars(periods=240)})
+    base = dict(
+        strategy_sleeve="intraday_flush_perp",
+        asset_universe=["BTC-USD"],
+        start_date="2024-01-01",
+        end_date="2024-01-10",
+    )
+
+    with pytest.raises(ValueError, match="unknown regime_filter"):
+        service.execute_backtest(
+            _params(**base, extra_params={"regime_filter": "euphoria"})
+        )
+
+    gated = service.execute_backtest(
+        _params(**base, extra_params={"regime_filter": "mixed"})
+    )
+    assert gated.compact_summary["data_status"] == "ok"
+
+
+def test_coinbase_premium_requires_coinbase_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opens, closes = _flat_fixture()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    monkeypatch.setattr(service, "load_factors", lambda *a, **k: None)
+
+    missing = service.execute_backtest(
+        _params(
+            strategy_sleeve="coinbase_premium",
+            start_date="2024-01-01",
+            end_date="2024-01-30",
+        )
+    )
+    assert missing.compact_summary["data_status"] == "missing"
+    assert "external_factors" in missing.compact_summary["message"]
+
+    monkeypatch.setattr(service, "load_factors", lambda *a, **k: pd.DataFrame())
+    missing = service.execute_backtest(
+        _params(
+            strategy_sleeve="coinbase_premium",
+            start_date="2024-01-01",
+            end_date="2024-01-30",
+        )
+    )
+    assert missing.compact_summary["data_status"] == "missing"
+    assert "has no Coinbase closes" in missing.compact_summary["message"]
+
+
+def test_primary_asset_must_have_prices_inside_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idx = pd.date_range("2024-01-01", periods=45, freq="D")
+    opens = pd.DataFrame(
+        {
+            "BTC-USD": [float("nan")] * 40 + [100.0] * 5,
+            "ETH-USD": 50.0,
+        },
+        index=idx,
+    )
+    closes = opens.copy()
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    with pytest.raises(ValueError, match="no price data for BTC-USD"):
+        service.execute_backtest(
+            _params(start_date="2024-01-01", end_date="2024-01-30")
+        )
+
+
+def test_ping_pong_accepts_trend_alpha(monkeypatch: pytest.MonkeyPatch) -> None:
+    opens, closes = _flat_fixture(days=60)
+    monkeypatch.setattr(
+        service,
+        "_load_fixture_ohlc",
+        lambda *a, **k: (opens, opens, opens, closes),
+    )
+
+    res = service.execute_backtest(
+        _params(
+            start_date="2024-01-10",
+            end_date="2024-02-20",
+            strategy_sleeve="ping_pong_subsidy",
+            extra_params={"alpha_sleeve": "trend_momentum"},
+        )
+    )
+    assert res.timeseries_data
+    assert res.summary_metrics is not None
+
+
+def test_service_small_input_parsers_and_degenerate_helpers() -> None:
+    idx = pd.date_range("2024-01-01", periods=30, freq="h")
+    close = pd.Series(100.0, index=idx)
+    one_hour = pd.DataFrame(
+        {"open": close, "high": close, "low": close, "close": close}
+    )
+    four_hour = service._resample({"BTC-USD": one_hour}, "4h")["BTC-USD"]
+    assert len(four_hour) == 8
+    assert service._resample({"BTC-USD": one_hour}, "1h")["BTC-USD"].equals(one_hour)
+
+    assert service._regime_tuple(["mixed", "downtrend"]) == ("mixed", "downtrend")
+    with pytest.raises(ValueError, match="unknown candidate sleeve"):
+        service._candidate_weights(
+            "not_a_candidate", {}, pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+        )
+
+    empty = pd.Series(dtype=float)
+    assert service._single_cycle_table(
+        empty, empty, {}, end="2024-01-31", symbol="BTC-USD"
+    ).empty
+    tiny = pd.Series([1.0], index=pd.date_range("2024-01-01", periods=1, freq="D"))
+    assert service.options_gate_placebo(tiny, tiny.astype(bool), 7) == 1.0
+    assert service.placebo_pvalue(pd.Series(dtype=float), pd.DataFrame()) == 1.0
+
+    result = engine.BacktestResult(
+        equity=tiny,
+        weights=pd.DataFrame(),
+        turnover=pd.Series(dtype=float),
+        exposure=pd.Series(dtype=float),
+        trades=[],
+    )
+    assert service._nav_only(result) is result
+    assert service._options_tail_metrics(tiny) == {
+        "sortino": 0.0,
+        "skewness": 0.0,
+        "cvar_99": 0.0,
+    }
+
+
+def test_net_of_fee_trade_returns_handles_zero_unmatched_and_first_fill() -> None:
+    day1 = pd.Timestamp("2024-01-01")
+    day2 = pd.Timestamp("2024-01-02")
+    trades = [
+        {
+            "date": day1,
+            "symbol": "BTC-USD",
+            "side": "SELL",
+            "size": 0.0,
+            "price": 100.0,
+            "pnl": 1.0,
+            "fee": 0.1,
+            "closing": True,
+        },
+        {
+            "date": day1,
+            "symbol": "BTC-USD",
+            "side": "BUY",
+            "size": 1.0,
+            "price": 100.0,
+            "pnl": 0.0,
+            "fee": 0.01,
+            "closing": False,
+        },
+        {
+            "date": day1,
+            "symbol": "ETH-USD",
+            "side": "SELL",
+            "size": 0.5,
+            "price": 50.0,
+            "pnl": 0.03,
+            "fee": 0.01,
+            "closing": True,
+        },
+    ]
+    nav = pd.Series([1.0, 2.0], index=[day1, day2])
+
+    out = service._net_of_fee_trade_returns(trades, nav.shift(1), nav, "2024-01-01")
+
+    assert out == pytest.approx([0.02])
+
+
+def _options_candidate_inputs(
+    sleeve: str = "vol_vrp_condor",
+) -> tuple[
+    BacktestParams,
+    dict[str, object],
+    pd.DataFrame,
+    dict[str, pd.DataFrame] | None,
+    pd.DataFrame | None,
+    pd.DataFrame | None,
+    list[str],
+    str,
+    CostModel,
+    service._WeightsCache | None,
+]:
+    idx = pd.date_range("2021-01-01", periods=150, freq="D")
+    closes = pd.DataFrame({"BTC-USD": 100.0}, index=idx)
+    hidx = pd.date_range("2021-03-01", periods=24, freq="h")
+    close = pd.Series(100.0, index=hidx)
+    intraday = {
+        "BTC-USD": pd.DataFrame(
+            {"open": close, "high": close, "low": close, "close": close}
+        )
+    }
+    vol_index = pd.DataFrame(
+        {"BTC-USD_dvol_close": 0.5, "BTC-USD_dvol_30d": 0.5, "BTC-USD_dvol_7d": 0.5},
+        index=idx,
+    )
+    params = _params(
+        strategy_sleeve=sleeve,
+        asset_universe=["BTC-USD"],
+        start_date="2021-04-01",
+        end_date="2021-05-01",
+    )
+    return (
+        params,
+        CANDIDATE_PRESETS[sleeve]["defaults"].copy(),
+        closes,
+        intraday,
+        vol_index,
+        pd.DataFrame(),
+        ["BTC-USD"],
+        "adv2_spot",
+        CostModel(0.0, 0.0, 0.0),
+        None,
+    )
+
+
+def test_options_candidate_missing_input_guards() -> None:
+    args = list(_options_candidate_inputs())
+    args[3] = None
+    args[4] = None
+    missing = service._execute_options_candidate(*args)
+    assert "intraday or vol_index data is missing" in missing.compact_summary["message"]
+
+    args = list(_options_candidate_inputs())
+    args[3] = {"ETH-USD": _hourly_bars()}
+    missing = service._execute_options_candidate(*args)
+    assert "intraday has no bars for BTC-USD" in missing.compact_summary["message"]
+
+    args = list(_options_candidate_inputs())
+    args[4] = pd.DataFrame(index=args[2].index)
+    missing = service._execute_options_candidate(*args)
+    assert "vol_index has no BTC-USD_dvol_close" in missing.compact_summary["message"]
+
+    args = list(_options_candidate_inputs())
+    args[0] = _params(
+        strategy_sleeve="vol_vrp_condor",
+        asset_universe=["BTC-USD"],
+        start_date="2021-01-01",
+        end_date="2021-03-01",
+    )
+    with pytest.raises(ValueError, match="no options data between"):
+        service._execute_options_candidate(*args)
+
+    funding_args = list(_options_candidate_inputs("vol_funding_call_debit"))
+    missing = service._execute_options_candidate(*funding_args)
+    assert "funding has no BTC-USD column" in missing.compact_summary["message"]
+
+    missing = service._execute_options_candidate(*_options_candidate_inputs())
+    assert "no US-session marks" in missing.compact_summary["message"]
+
+
+def test_combine_core_degenerate_inputs_return_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty_index = pd.DatetimeIndex([], freq="D")
+    empty_result = engine.BacktestResult(
+        equity=pd.Series(dtype=float, index=empty_index),
+        weights=pd.DataFrame(),
+        turnover=pd.Series(dtype=float),
+        exposure=pd.Series(dtype=float),
+        trades=[],
+    )
+    assert service._combine_core(_params(), empty_result, {}) is None
+
+    idx = pd.date_range("2024-01-01", periods=5, freq="D")
+    result = engine.BacktestResult(
+        equity=pd.Series(1.0, index=idx),
+        weights=pd.DataFrame(index=idx),
+        turnover=pd.Series(0.0, index=idx),
+        exposure=pd.Series(0.0, index=idx),
+        trades=[],
+    )
+
+    no_core = pd.DataFrame({"SOL-USD": 10.0}, index=idx)
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (no_core, no_core))
+    assert service._combine_core(_params(), result, {}) is None
+
+    nan_core = pd.DataFrame(
+        {"BTC-USD": float("nan"), "ETH-USD": float("nan")}, index=idx
+    )
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (nan_core, nan_core))
+    assert service._combine_core(_params(), result, {}) is None
+
+    later_idx = pd.date_range("2025-01-01", periods=5, freq="D")
+    later = pd.DataFrame({"BTC-USD": 100.0, "ETH-USD": 50.0}, index=later_idx)
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (later, later))
+    assert service._combine_core(_params(), result, {}) is None

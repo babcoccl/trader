@@ -89,3 +89,59 @@ def test_zero_cost_full_weight_is_buy_and_hold() -> None:
     equity_ret = result.equity.pct_change().iloc[201:]
     np.testing.assert_allclose(equity_ret.values, asset_ret.values, rtol=1e-12)
     assert (result.weights.iloc[201:] == 1.0).all().all()
+
+
+def test_stats_single_mark_uses_fallback_year_clock() -> None:
+    idx = pd.DatetimeIndex(["2024-01-01"])
+    result = engine.BacktestResult(
+        equity=pd.Series([1.1], index=idx),
+        weights=pd.DataFrame(index=idx),
+        turnover=pd.Series([0.0], index=idx),
+        exposure=pd.Series([0.0], index=idx),
+        trades=[],
+    )
+
+    stats = result.stats()
+
+    assert np.isfinite(stats["cagr"])
+    assert stats["turnover_yr"] == 0.0
+
+
+def test_audit_universe_coverage_all_nan_symbol() -> None:
+    idx = pd.date_range("2024-01-01", periods=3, freq="D")
+    audit = engine.audit_universe_coverage(
+        pd.DataFrame({"NEW-USD": float("nan")}, index=idx)
+    )
+
+    assert audit["NEW-USD"] == {
+        "first_valid": None,
+        "last_valid": None,
+        "total_bars": 3,
+        "missing_bars": 3,
+        "pre_listing_bars": 3,
+        "internal_gap_bars": 0,
+        "partial_history": False,
+    }
+
+
+def test_run_weights_never_trades_prelisting_nans() -> None:
+    idx = pd.date_range("2024-01-01", periods=4, freq="D")
+    btc = [float("nan"), float("nan"), 100.0, 101.0]
+    eth = [50.0, 50.0, 50.0, 50.0]
+    opens = pd.DataFrame({"BTC-USD": btc, "ETH-USD": eth}, index=idx)
+    closes = opens.copy()
+    weights = pd.DataFrame({"BTC-USD": 0.5, "ETH-USD": 0.5}, index=idx)
+
+    result = engine.run_weights(
+        opens,
+        closes,
+        weights,
+        CostModel(0.0, 0.0, 0.0),
+        band=0.0,
+        start="2024-01-01",
+        end="2024-01-04",
+    )
+
+    btc_trades = [t for t in result.trades if t["symbol"] == "BTC-USD"]
+    assert all(t["date"] >= pd.Timestamp("2024-01-03") for t in btc_trades)
+    assert result.equity.notna().all()

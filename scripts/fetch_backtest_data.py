@@ -577,8 +577,6 @@ def fetch_contract_closes(
             day = datetime.fromtimestamp(candle_end / 1000, tz=UTC).strftime("%Y-%m-%d")
             rows[day] = float(close)
         start_ms = int(ticks[-1]) + MS_DAY
-        if len(ticks) < 1000:
-            break
         time.sleep(0.2)
     return rows
 

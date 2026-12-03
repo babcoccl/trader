@@ -60,7 +60,6 @@ FIXTURE = os.path.join(
     "btc_eth_daily.csv",
 )
 
-EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 BTC = "BTC-USD"
 USD_SEED = Decimal("5000")
 FRACTION = Decimal("0.5")

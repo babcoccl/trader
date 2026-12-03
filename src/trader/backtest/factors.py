@@ -12,7 +12,6 @@ whose source is absent or too short emit all-NaN rows with
 """
 
 import json
-from collections.abc import Callable
 from typing import Any, Literal, cast
 
 import numpy as np
@@ -30,7 +29,6 @@ VOL_IS_START = "2021-04-01"  # Vol-Lab in-sample lower bound (DVOL coverage)
 VOL_IS_END = "2024-01-01"  # Vol-Lab split: IS < 2024, OOS >= 2024
 VRP_HORIZONS: tuple[int, ...] = (7, 14)
 MIN_OBS = 30
-FactorFn = Callable[..., pd.Series]
 
 
 def _vol(close: pd.Series, window: int) -> pd.Series:
@@ -706,7 +704,7 @@ def render_compact(
             f"{_fmt(r['oos_q5_q1_bps'], 1)} | "
             f"{r['verdict']}"
         )
-    opens, closes = load_prices()
+    closes = load_prices()[1]
     compact = {
         "data_range": [
             str(closes.index[0].date()),

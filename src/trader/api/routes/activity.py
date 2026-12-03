@@ -15,10 +15,6 @@ from trader.ledger.models import Decision, Event, Fill, Heartbeat, Order
 
 router = APIRouter(dependencies=[AuthRequired])
 
-# Item kind each dedicated source carries; every other kind is an
-# events.kind, and the executor also writes its own "fill" events.
-SOURCE_KINDS = ("decision", "fill", "heartbeat")
-
 
 def _fill_text(fill: Fill, order: Order) -> str:
     return (

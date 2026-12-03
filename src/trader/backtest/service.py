@@ -813,7 +813,7 @@ def _execute_options_candidate(
         bench = pd.Series(capital, index=idx, dtype=float)
     prices = spot_us.reindex(idx).ffill()
 
-    combined: tuple[pd.Series, engine.BacktestResult] | None = None
+    combined: pd.Series | None = None
     if params.combine_trend:
         dopens, dcloses = engine.load_fixture(str(FIXTURE))
         cols = available or list(dcloses.columns)
@@ -840,7 +840,7 @@ def _execute_options_candidate(
             cand = result.equity
             if len(cand) and len(te):
                 combo = (cand + te.reindex(cand.index, method="ffill").bfill()) / 2
-                combined = (combo, trend_res)
+                combined = combo
 
     return _wrap_result(
         params,
@@ -1213,7 +1213,7 @@ def _execute_candidate(
         )
         if len(cand) and len(te):
             combo = (cand + te.reindex(cand.index, method="ffill")) / 2
-            combined = (combo, trend_res)
+            combined = combo
 
     return _wrap_result(
         params,
@@ -1488,7 +1488,7 @@ def _compact(
     result: engine.BacktestResult,
     opens: pd.DataFrame | None,
     closes: pd.DataFrame | None,
-    combined: tuple[pd.Series, engine.BacktestResult] | None,
+    combined: pd.Series | None,
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,
@@ -1637,7 +1637,7 @@ def _compact(
         "G5_CADENCE": ("PASS" if splits[oos_split]["trades_per_mo"] >= 2 else "INFO"),
     }
     if combined is not None:
-        combo, trend_res = combined
+        combo = combined
         combo_dd = float((combo / combo.cummax() - 1).min())
         gates["G3_DD_LIMIT"] = "PASS" if combo_dd >= -0.30 else "FAIL"
     else:
@@ -1799,7 +1799,7 @@ def _compact(
     }
 
     if combined is not None:
-        combo, _ = combined
+        combo = combined
         years = _elapsed_years(combo.index)
         combo_stats = {
             "cagr": float(combo.iloc[-1] ** (1 / years) - 1) if years > 0 else 0.0,
@@ -2083,7 +2083,7 @@ def _wrap_result(
     *,
     opens: pd.DataFrame | None,
     closes: pd.DataFrame | None,
-    combined: tuple[pd.Series, engine.BacktestResult] | None,
+    combined: pd.Series | None,
     tier: str,
     data_status: str,
     weights_cache: _WeightsCache | None = None,

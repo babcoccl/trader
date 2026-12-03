@@ -67,7 +67,6 @@ log = logging.getLogger(__name__)
 SERVICE = "executor"
 LOOP_SECONDS = 30
 PING_PONG_SECONDS = 10
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _latest_prices(session: Session) -> dict[str, Decimal]:

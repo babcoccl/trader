@@ -1269,7 +1269,19 @@ def _net_of_fee_trade_returns(
     deducts its proportional share of entry fees plus its own exit fee.
     Options fills are already net of both fees and must not pass through here.
     """
-    closing_ids = {id(t) for t in _closing_fills(trades)}
+    # Closing classification: fills carrying an explicit ``closing`` flag
+    # use it; legacy ``run_weights`` fills lack the flag, and there entries
+    # (including short entries, which are SELLs) always carry exactly zero
+    # pnl while closes realize non-zero pnl. Classifying zero-pnl SELLs as
+    # entries keeps short entries out of the simulated loss set.
+    def _is_closing(t: engine.TradeFill) -> bool:
+        if t["size"] <= 0:
+            return False
+        if "closing" in t:
+            return bool(t["closing"])
+        return t["pnl"] != 0.0
+
+    closing_ids = {id(t) for t in trades if _is_closing(t)}
     open_fee: dict[str, float] = {}
     open_qty: dict[str, float] = {}
     rets: list[float] = []

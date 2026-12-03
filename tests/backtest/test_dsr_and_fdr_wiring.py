@@ -207,3 +207,38 @@ def test_options_run_does_not_double_subtract(monkeypatch: pytest.MonkeyPatch) -
     assert "options_metrics" in compact
     assert "monte_carlo" in compact
     assert math.isfinite(compact["monte_carlo"]["mc_median_ret"])
+
+
+def test_short_entries_are_not_simulated_losses() -> None:
+    """Legacy run_weights short entries (SELL, pnl == 0.0) are entries, not closes."""
+    from trader.backtest.service import _net_of_fee_trade_returns
+
+    dates = [f"2024-01-{d:02d}" for d in range(1, 4)]
+    nav = _nav(dates)
+    lagged = nav.shift(1)
+    trades = [
+        # Short entry: SELL with zero pnl and no closing flag (legacy shape).
+        {
+            "date": __import__("pandas").Timestamp(dates[0]),
+            "symbol": "BTC-USD",
+            "side": "SELL",
+            "size": 1.0,
+            "price": 100.0,
+            "pnl": 0.0,
+            "fee": 0.004,
+        },
+        # Cover: BUY back lower, realizing positive gross pnl.
+        {
+            "date": __import__("pandas").Timestamp(dates[1]),
+            "symbol": "BTC-USD",
+            "side": "BUY",
+            "size": 1.0,
+            "price": 99.0,
+            "pnl": 1.0,
+            "fee": 0.004,
+        },
+    ]
+    rets = _net_of_fee_trade_returns(trades, lagged, nav, "2024-01-01")
+    assert len(rets) == 1
+    # Net = gross 1.0 - entry fee 0.004 - exit fee 0.004, over nav 1.0.
+    assert rets[0] == pytest.approx(1.0 - 0.004 - 0.004)

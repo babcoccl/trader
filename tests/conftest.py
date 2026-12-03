@@ -8,7 +8,6 @@ import os
 import re
 
 import pytest
-from psycopg import connect, sql
 from sqlalchemy.engine import make_url
 
 
@@ -38,6 +37,9 @@ def _use_worker_database(config: pytest.Config) -> None:
     raw_url = os.environ.get("TEST_DATABASE_URL")
     if not workerinput or not raw_url:
         return
+
+    # Imported lazily so backtest unit tests run in environments without psycopg.
+    from psycopg import connect, sql
 
     worker = workerinput["workerid"]
     if not re.fullmatch(r"[A-Za-z0-9]+", worker):

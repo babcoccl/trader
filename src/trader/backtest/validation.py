@@ -208,6 +208,7 @@ def unanchored_wfa(
     windows: list[dict[str, Any]] = []
     is_cagrs: list[float] = []
     oos_ret_segments: list[pd.Series] = []
+    oos_calendar_days: list[int] = []
     w = 0
     while w + is_days + oos_days <= n:
         is_seg = equity.iloc[w : w + is_days]
@@ -217,6 +218,11 @@ def unanchored_wfa(
         # Anchor on the last IS bar so the first OOS day's return is included.
         oos_anchored = equity.iloc[w + is_days - 1 : w + is_days + oos_days]
         oos_ret_segments.append(oos_anchored.pct_change().dropna())
+        # Elapsed calendar days spanned by the anchored OOS returns. On
+        # weekday-only curves (options session marks) this is ~7/5 times the
+        # bar count, so annualizing by calendar time avoids over-annualizing.
+        span_days = (oos_seg.index[-1] - oos_anchored.index[0]).days
+        oos_calendar_days.append(max(1, span_days))
         is_cagrs.append(is_cagr)
         windows.append(
             {
@@ -245,10 +251,15 @@ def unanchored_wfa(
     stitched = stitched[np.isfinite(stitched)]
     if len(stitched) > 0:
         growth_path = (1.0 + stitched).cumprod()
-        total_days = float(len(stitched))
+        total_days = float(sum(oos_calendar_days))
+        if total_days <= 0:
+            total_days = float(len(stitched))
         stitched_oos_cagr = float(growth_path.iloc[-1] ** (365.0 / total_days) - 1.0)
-        peaks = growth_path.cummax()
-        stitched_oos_max_dd = float((growth_path / peaks - 1.0).min())
+        # Prepend the 1.0 starting equity so a drawdown on the first stitched
+        # bar counts toward max drawdown.
+        path = pd.concat([pd.Series([1.0]), growth_path], ignore_index=True)
+        peaks = path.cummax()
+        stitched_oos_max_dd = float((path / peaks - 1.0).min())
     else:
         stitched_oos_cagr = 0.0
         stitched_oos_max_dd = 0.0

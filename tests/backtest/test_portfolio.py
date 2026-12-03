@@ -173,3 +173,12 @@ def test_single_date_overlap_raises() -> None:
     eq_b = pd.Series([1.0], index=[idx_a[-1]])
     with pytest.raises(ValueError, match="overlapping"):
         evaluate_portfolio({"a": eq_a, "b": eq_b})
+
+
+def test_series_metrics_day_one_loss_counts_toward_max_dd() -> None:
+    from trader.backtest.portfolio import _series_metrics
+
+    idx = pd.date_range("2024-01-01", periods=3, freq="D")
+    r_port = pd.Series([-0.10, 0.02, 0.02], index=idx)
+    out = _series_metrics(r_port)
+    assert out["max_dd"] == pytest.approx(-0.10, abs=1e-6)

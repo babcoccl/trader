@@ -2,8 +2,15 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from trader.backtest.sleeves import cross_sectional_momentum_weights
+from trader.backtest.sleeves import (
+    coinbase_premium_weights,
+    cross_sectional_momentum_weights,
+    regime_composite_weights,
+    session_flow_signal,
+    vol_funding_call_debit_signal,
+)
 
 N = 160
 IDX = pd.date_range("2023-01-01", periods=N, freq="D")
@@ -74,3 +81,75 @@ def test_gross_weight_never_exceeds_one() -> None:
         closes, vol_target=0.70, top_k=5, btc_gate=False
     )
     assert (w.sum(axis=1) <= 1.0 + 1e-12).all()
+
+
+def test_momentum_rejects_nonpositive_lookback() -> None:
+    closes = _closes(**{"UP-USD": _series(0.005, 0.001)})
+    with pytest.raises(ValueError, match="lookback_days must be positive"):
+        cross_sectional_momentum_weights(closes, lookback_days=0)
+
+
+def test_momentum_scales_gross_down_to_vol_target() -> None:
+    closes = _closes(
+        **{
+            "A-USD": _series(0.005, 0.001),
+            "B-USD": _series(0.006, 0.001),
+            "C-USD": _series(0.007, 0.001),
+        }
+    )
+    w = cross_sectional_momentum_weights(
+        closes, lookback_days=20, top_k=3, vol_target=10.0, btc_gate=False
+    )
+    assert w.iloc[-1].sum() == pytest.approx(1.0)
+
+
+def test_coinbase_premium_validation_and_missing_inputs() -> None:
+    idx = pd.date_range("2024-01-01", periods=8, freq="D")
+    closes = pd.DataFrame({"BTC-USD": 100.0}, index=idx)
+    external = pd.DataFrame(index=idx)
+    base = dict(window=3, lookback=5, max_abs_premium=0.1, hold_days=1, max_weight=0.5)
+    for kw, match in [
+        ({"window": 0}, "window must be"),
+        ({"lookback": 1}, "lookback must be"),
+        ({"max_abs_premium": 0.0}, "max_abs_premium must be positive"),
+        ({"hold_days": -1}, "hold_days must be"),
+        ({"max_weight": 0.0}, "max_weight must be positive"),
+        ({"regime_filter": "euphoria"}, "unknown regime_filter"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            coinbase_premium_weights(closes, external, **{**base, **kw})
+
+    w = coinbase_premium_weights(
+        closes, external, **base, regime_filter="downtrend", assets=["BTC"]
+    )
+    assert (w == 0.0).all().all()
+
+
+def test_vol_funding_signal_missing_symbol_is_all_false() -> None:
+    idx = pd.date_range("2024-01-01", periods=8, freq="D")
+    closes = pd.DataFrame({"BTC-USD": 100.0}, index=idx)
+    sig = vol_funding_call_debit_signal(closes, pd.DataFrame(index=idx))
+    assert not sig.any()
+
+
+def test_premium_composite_requires_external_factors() -> None:
+    idx = pd.date_range("2024-01-01", periods=8, freq="D")
+    closes = pd.DataFrame({"BTC-USD": 100.0}, index=idx)
+    with pytest.raises(ValueError, match="external_factors required"):
+        regime_composite_weights(closes, pd.DataFrame(), mixed_mode="premium")
+
+
+def test_session_flow_validation_and_missing_etf_inputs() -> None:
+    idx = pd.date_range("2024-01-01", periods=8, freq="D")
+    closes = pd.DataFrame({"BTC-USD": 100.0}, index=idx)
+    external = pd.DataFrame(index=idx)
+    with pytest.raises(ValueError, match="unknown mode"):
+        session_flow_signal(closes, external, mode="bogus")
+    with pytest.raises(ValueError, match="unknown regime_filter"):
+        session_flow_signal(closes, external, regime_filter="bogus")
+
+    out = session_flow_signal(closes, external, mode="etf_flow_cond")
+    assert (out == 0.0).all().all()
+    all_nan = pd.DataFrame({"btc_etf_flow_musd": np.nan}, index=idx)
+    out = session_flow_signal(closes, all_nan, mode="etf_flow_cond")
+    assert (out == 0.0).all().all()

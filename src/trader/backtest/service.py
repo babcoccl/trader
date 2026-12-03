@@ -1254,6 +1254,51 @@ def _closing_fills(trades: list[engine.TradeFill]) -> list[engine.TradeFill]:
     ]
 
 
+def _net_of_fee_trade_returns(
+    trades: list[engine.TradeFill],
+    lagged_nav: pd.Series,
+    nav_equity: pd.Series,
+    oos_start: str,
+) -> list[float]:
+    """Per-closing-trade net returns for ``engine.py`` strategies.
+
+    ``engine.py`` books gross price PnL on closing fills and fees separately
+    on entry and exit fills. Walk fills chronologically (from the start, so
+    entries opened just before ``oos_start`` still carry their entry fee),
+    tracking per-symbol open entry fees and quantities; each closing fill
+    deducts its proportional share of entry fees plus its own exit fee.
+    Options fills are already net of both fees and must not pass through here.
+    """
+    closing_ids = {id(t) for t in _closing_fills(trades)}
+    open_fee: dict[str, float] = {}
+    open_qty: dict[str, float] = {}
+    rets: list[float] = []
+    oos_ts = pd.Timestamp(oos_start)
+    for t in trades:
+        sym = t["symbol"]
+        if t["size"] > 0 and id(t) not in closing_ids:
+            open_fee[sym] = open_fee.get(sym, 0.0) + t["fee"]
+            open_qty[sym] = open_qty.get(sym, 0.0) + t["size"]
+            continue
+        if id(t) not in closing_ids:
+            continue
+        qty = open_qty.get(sym, 0.0)
+        if qty > 0:
+            entry_fee_share = open_fee.get(sym, 0.0) * min(1.0, t["size"] / qty)
+        else:
+            entry_fee_share = 0.0
+        open_fee[sym] = open_fee.get(sym, 0.0) - entry_fee_share
+        open_qty[sym] = qty - min(t["size"], qty)
+        net_pnl = t["pnl"] - entry_fee_share - t["fee"]
+        if t["date"] >= oos_ts:
+            nav = lagged_nav.get(t["date"])
+            if nav is None or pd.isna(nav) or nav <= 0:
+                nav = float(nav_equity.loc[t["date"]])
+            if nav and nav > 0:
+                rets.append(float(net_pnl) / float(nav))
+    return rets
+
+
 def _as_bool(value: Any) -> bool:
     """Parse a preset param: the UI sends booleans as strings."""
     if isinstance(value, str):
@@ -1681,13 +1726,22 @@ def _compact(
     oos_closing = _closing_fills(oos_trades)
     nav_equity = result.nav_equity if result.nav_equity is not None else result.equity
     lagged_nav = nav_equity.shift(1)
-    oos_trade_rets: list[float] = []
-    for t in oos_closing:
-        nav = lagged_nav.get(t["date"])
-        if nav is None or pd.isna(nav) or nav <= 0:
-            nav = float(nav_equity.loc[t["date"]])
-        if nav and nav > 0:
-            oos_trade_rets.append(float(t["pnl"]) / float(nav))
+    if options_payload is not None:
+        # Options closing fills already store net cycle PnL (gross - entry
+        # fee - exit fee); do not double-subtract.
+        oos_trade_rets: list[float] = []
+        for t in oos_closing:
+            nav = lagged_nav.get(t["date"])
+            if nav is None or pd.isna(nav) or nav <= 0:
+                nav = float(nav_equity.loc[t["date"]])
+            if nav and nav > 0:
+                oos_trade_rets.append(float(t["pnl"]) / float(nav))
+    else:
+        # engine.py books gross price PnL with fees separate on entry and
+        # exit fills: deduct both before simulating.
+        oos_trade_rets = _net_of_fee_trade_returns(
+            result.trades, lagged_nav, nav_equity, oos_start
+        )
     oos_years = _elapsed_years(equity.loc[oos_start:].index)
     oos_trades_per_yr = len(oos_closing) / oos_years if oos_years > 0 else 0.0
     mc_info = bt_stats.monte_carlo_trades(

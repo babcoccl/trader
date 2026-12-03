@@ -220,3 +220,35 @@ def test_run_board_synthetic_basis(
         va = after[name].get(perturb_day, np.nan)
         if np.isfinite(vb):
             assert va == pytest.approx(vb)
+
+
+def test_fetch_contract_closes_skips_empty_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: ETH-PERPETUAL launched in 2019, so a chunk starting in
+    2017 returns zero ticks; the fetcher must skip past empty chunks rather
+    than aborting the whole contract."""
+    calls: list[tuple[int, int]] = []
+
+    def fake_get(url: str) -> dict[str, Any]:
+        start = int(url.split("start_timestamp=")[1].split("&")[0])
+        end = int(url.split("end_timestamp=")[1].split("&")[0])
+        calls.append((start, end))
+        if start < chunk2_start:
+            return {"result": {"status": "no_data", "ticks": [], "close": []}}
+        ticks = [start, start + fbd.MS_DAY]
+        return {"result": {"ticks": ticks, "close": [100.0, 101.0]}}
+
+    monkeypatch.setattr(fbd, "_get", fake_get)
+    monkeypatch.setattr(fbd.time, "sleep", lambda _s: None)
+
+    base = datetime(2017, 8, 17, tzinfo=UTC)
+    start_ms = int(base.timestamp() * 1000)
+    chunk2_start = start_ms + fbd.BASIS_CHUNK_MS + fbd.MS_DAY
+    end_ms = chunk2_start + 3 * fbd.MS_DAY
+
+    rows = fbd.fetch_contract_closes("ETH-PERPETUAL", start_ms, end_ms)
+    assert rows, "chunk 2 closes must be collected despite empty chunk 1"
+    assert all(v in (100.0, 101.0) for v in rows.values())
+    # The empty chunk must have been skipped, not retried forever.
+    assert len(calls) <= 4

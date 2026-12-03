@@ -212,3 +212,41 @@ def test_run_board_synthetic_surface(
         assert eth_rows and all(r["data_status"] == "missing" for r in eth_rows)
     macro_rows = [r for r in board if r["factor"] == "macro_event_window"]
     assert macro_rows and any(r["data_status"] != "missing" for r in macro_rows)
+
+
+def test_score_row_t_eff_nan_when_n_eff_too_small() -> None:
+    """With n_eff <= 2.0 the overlap-adjusted t-stat is undefined: it must
+    be NaN and must not emit a sqrt RuntimeWarning."""
+    import math
+    import warnings
+
+    idx = pd.date_range("2024-01-01", periods=40, freq="D", tz="UTC")
+    rng = np.random.default_rng(0)
+    factor = pd.Series(rng.standard_normal(40), index=idx)
+    fwd = pd.Series(rng.standard_normal(40), index=idx)
+    mask = pd.Series(True, index=idx)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        row = factors._score_row(factor, fwd, mask, horizon=30)
+    # n / horizon = 40 / 30 < 2.0
+    assert math.isnan(float(row["t_eff"]))
+    assert math.isfinite(float(row["t_stat"]))
+
+
+def test_compute_asset_factors_eth_never_loads_ibit_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The IBIT OPRA chain is BTC-only; parsing the 12 MB CSV for ETH is
+    wasted work, so compute_asset_factors must not call load_ibit_options."""
+
+    def _boom(_path: object) -> None:
+        raise AssertionError("load_ibit_options called for non-BTC asset")
+
+    monkeypatch.setattr(service, "load_ibit_options", _boom)
+    _, closes = factors.load_prices()
+    funding = service.load_funding(service.FUNDING_CSV)
+    out = factors.compute_asset_factors(closes, funding, "ETH")
+    assert out
+    for name in ("ibit_rr25", "ibit_iv_slope"):
+        assert name in out
+        assert out[name].isna().all()

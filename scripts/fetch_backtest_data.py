@@ -564,7 +564,12 @@ def fetch_contract_closes(
         ticks = result.get("ticks") or []
         closes = result.get("close") or []
         if not ticks:
-            break
+            # Contract may not have existed yet during this chunk (e.g.
+            # ETH-PERPETUAL launched in 2019); skip past the empty window
+            # instead of aborting the whole contract.
+            start_ms = chunk_end + MS_DAY
+            time.sleep(0.2)
+            continue
         for ts, close in zip(ticks, closes, strict=True):
             # Deribit 1D candles open at 08:00 UTC and close 24h later, so
             # a candle stamped day D is only fully known at 08:00 on D+1.
@@ -576,7 +581,8 @@ def fetch_contract_closes(
                 continue
             day = datetime.fromtimestamp(candle_end / 1000, tz=UTC).strftime("%Y-%m-%d")
             rows[day] = float(close)
-        start_ms = int(ticks[-1]) + MS_DAY
+        next_ms = int(ticks[-1]) + MS_DAY
+        start_ms = next_ms if next_ms > start_ms else chunk_end + MS_DAY
         time.sleep(0.2)
     return rows
 

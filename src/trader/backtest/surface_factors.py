@@ -182,3 +182,34 @@ def macro_event_flag(
         index=dates,
         dtype=float,
     )
+
+
+def apply_macro_entry_veto(
+    signal: pd.Series,
+    events: pd.DataFrame,
+    *,
+    pre_days: int = 0,
+    post_days: int = 0,
+) -> pd.Series:
+    """Mask out unshifted daily option entry signals whose next-day opening
+    falls inside ``[event - pre_days, event + post_days]``.
+
+    ``options_engine.run_defined_risk_options`` shifts ``entry_signal`` by
+    +1 calendar day (so decision day ``D - 1`` opens on US session ``D``).
+    Because scheduled FOMC/CPI/NFP calendars are published months in
+    advance, mapping blocked entry days ``D`` back onto decision day
+    ``D - 1`` via ``shift(-1, fill_value=False)`` is strictly causal.
+    """
+    if pre_days < 0 or post_days < 0:
+        raise ValueError("pre_days and post_days must be non-negative")
+    entry_blocked = (
+        macro_event_flag(
+            pd.DatetimeIndex(signal.index),
+            events,
+            pre_days=pre_days,
+            post_days=post_days,
+        )
+        > 0.5
+    )
+    decision_blocked = entry_blocked.shift(-1, fill_value=False).astype(bool)
+    return (signal.fillna(False).astype(bool) & (~decision_blocked)).astype(bool)

@@ -271,6 +271,8 @@ def main() -> None:
         service.INTRADAY_CSV = Path(args.intraday_csv)
     if args.factors_csv:
         service.FACTORS_CSV = Path(args.factors_csv)
+    if args.macro_events_csv:
+        service.MACRO_EVENTS_CSV = Path(args.macro_events_csv)
 
     # Only fall back when the flag was omitted: an explicit empty value
     # must reach BacktestParams' date validation, not become a default.

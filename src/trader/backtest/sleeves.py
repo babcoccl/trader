@@ -751,6 +751,8 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "max_vol_term_ratio": None,
             "spread_pct": 0.06,
             "collateral_apy": 0.0,
+            "macro_veto_pre_days": None,
+            "macro_veto_post_days": 0,
         },
         "bounds": {
             "structure": ["iron_condor", "put_credit", "call_credit"],
@@ -763,6 +765,8 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "dvol_pct_lookback": [60, 504],
             "max_vol_term_ratio": [0.90, 1.50],
             "collateral_apy": [0.0, 0.05],
+            "macro_veto_pre_days": [0, 2],
+            "macro_veto_post_days": [0, 2],
         },
     },
     "vol_vrp_regime_options": {
@@ -784,6 +788,8 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "max_vol_term_ratio": None,
             "spread_pct": 0.06,
             "collateral_apy": 0.04,
+            "macro_veto_pre_days": None,
+            "macro_veto_post_days": 0,
         },
         "bounds": {
             "uptrend_structure": ["put_credit", "iron_condor", "call_credit"],
@@ -797,6 +803,8 @@ CANDIDATE_PRESETS: dict[str, dict[str, Any]] = {
             "dvol_pct_lookback": [60, 504],
             "max_vol_term_ratio": [0.90, 1.50],
             "collateral_apy": [0.0, 0.05],
+            "macro_veto_pre_days": [0, 2],
+            "macro_veto_post_days": [0, 2],
         },
     },
     "vol_funding_call_debit": {

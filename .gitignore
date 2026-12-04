@@ -25,3 +25,4 @@ htmlcov/
 raw_ibit_eod.csv
 ibit_canonical.csv
 src/trader/backtest/data/ibit_options_eod.csv
+src/trader/backtest/data/macro_events.csv

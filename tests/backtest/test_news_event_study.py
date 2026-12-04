@@ -1,0 +1,253 @@
+"""Offline tests for the Phase 6 Gate 0 historical news event study."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from scripts.news_event_study import (
+    _fixture_inputs,
+    _load_cache,
+    _write_cache,
+    aggregate_daily_news,
+    auroc_and_perm_p,
+    causal_residualize,
+    evaluate_news_study,
+    format_markdown,
+    load_news_csv,
+    score_headlines_lexicon,
+)
+
+
+def _scored_rows(rows: list[tuple[pd.Timestamp, float, float, float]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        rows,
+        columns=["published_at", "sentiment", "prob_neg", "prob_pos"],
+    )
+
+
+def test_point_in_time_cutoff_and_date_only_safety(tmp_path: Path) -> None:
+    timed = _scored_rows(
+        [
+            (pd.Timestamp("2024-06-05 23:50:00Z"), 0.1, 0.2, 0.3),
+            (pd.Timestamp("2024-06-05 23:58:00Z"), -0.2, 0.7, 0.1),
+        ]
+    )
+    daily = aggregate_daily_news(timed)
+    assert pd.Timestamp("2024-06-05") in daily.index
+    assert pd.Timestamp("2024-06-06") in daily.index
+    assert daily.loc[pd.Timestamp("2024-06-05"), "news_sent_mean"] == pytest.approx(0.1)
+    assert daily.loc[pd.Timestamp("2024-06-06"), "news_sent_mean"] == pytest.approx(
+        -0.2
+    )
+
+    csv_path = tmp_path / "date_only.csv"
+    pd.DataFrame(
+        {
+            "date": ["2024-06-05", "2024-06-06"],
+            "title": ["bitcoin crash", "bitcoin rally"],
+        }
+    ).to_csv(csv_path, index=False)
+    news, is_date_only = load_news_csv(csv_path)
+    assert is_date_only is True
+    scores = score_headlines_lexicon(news["text"].tolist())
+    scored = pd.concat([news.reset_index(drop=True), scores], axis=1)
+    date_daily = aggregate_daily_news(scored, is_date_only=is_date_only)
+    assert pd.Timestamp("2024-06-05") not in date_daily.index
+    assert pd.Timestamp("2024-06-06") in date_daily.index
+    assert pd.Timestamp("2024-06-07") in date_daily.index
+
+
+def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:
+    rng = np.random.default_rng(7)
+    dates = pd.date_range("2022-01-01", periods=420, freq="D")
+    r_1d = rng.normal(0.0, 0.015, len(dates))
+    eps = rng.normal(0.0, 0.006, len(dates))
+    feature = pd.Series(2.0 * r_1d + eps, index=dates, name="feature")
+    controls = pd.DataFrame({"r_1d": r_1d}, index=dates)
+
+    resid, r_squared = causal_residualize(feature, controls, min_periods=60)
+    valid = resid.dropna()
+    assert r_squared > 0.50
+    assert abs(float(valid.corr(controls["r_1d"].loc[valid.index]))) < 0.20
+
+    mutation_day = dates[300]
+    mutated_feature = feature.copy()
+    mutated_controls = controls.copy()
+    mutated_feature.loc[mutation_day] = 1000.0
+    mutated_controls.loc[mutation_day, "r_1d"] = 1000.0
+    mutated_resid, _ = causal_residualize(
+        mutated_feature, mutated_controls, min_periods=60
+    )
+    pd.testing.assert_series_equal(
+        resid.loc[resid.index < mutation_day],
+        mutated_resid.loc[mutated_resid.index < mutation_day],
+    )
+
+    next_day = dates[301]
+    mutated_feature2 = feature.copy()
+    mutated_controls2 = controls.copy()
+    mutated_feature2.loc[next_day] = -1000.0
+    mutated_controls2.loc[next_day, "r_1d"] = -1000.0
+    mutated_resid2, _ = causal_residualize(
+        mutated_feature2, mutated_controls2, min_periods=60
+    )
+    before = resid.loc[:mutation_day]
+    after_mutation = mutated_resid2.loc[:mutation_day]
+    pd.testing.assert_series_equal(before, after_mutation)
+
+
+def test_auroc_and_permutation_placebo_math() -> None:
+    perfect = auroc_and_perm_p(
+        [0.1] * 50 + [0.9] * 20,
+        [0] * 50 + [1] * 20,
+        n_perms=2000,
+        seed=42,
+    )
+    assert perfect["auroc"] == pytest.approx(1.0)
+    assert perfect["p_perm"] is not None
+    assert perfect["p_perm"] < 0.01
+
+    rng = np.random.default_rng(123)
+    noise_scores = rng.normal(0.0, 1.0, 140)
+    noise_labels = np.concatenate([np.zeros(90, dtype=int), np.ones(50, dtype=int)])
+    noise = auroc_and_perm_p(noise_scores, noise_labels, n_perms=2000, seed=42)
+    assert noise["auroc"] is not None
+    assert 0.35 <= noise["auroc"] <= 0.65
+    assert noise["p_perm"] is not None
+    assert noise["p_perm"] > 0.05
+
+
+def _synthetic_news_csv(path: Path) -> pd.DataFrame:
+    dates = pd.date_range("2023-06-01", periods=500, freq="D")
+    titles = []
+    for i, day in enumerate(dates):
+        if i % 9 == 0:
+            title = "bitcoin crash and liquidation fears spread"
+        elif i % 11 == 0:
+            title = "bitcoin etf approval sparks rally"
+        else:
+            title = "bitcoin market update"
+        titles.append(
+            {
+                "published_at": (day + pd.Timedelta(hours=10)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                "title": title,
+            }
+        )
+    raw = pd.DataFrame(titles)
+    raw.to_csv(path, index=False)
+    return raw
+
+
+def test_end_to_end_offline_lexicon_and_cache_roundtrip(tmp_path: Path) -> None:
+    news_path = tmp_path / "news.csv"
+    _synthetic_news_csv(news_path)
+    news, is_date_only = load_news_csv(news_path)
+    scores = score_headlines_lexicon(news["text"].tolist())
+    scored = pd.concat([news.reset_index(drop=True), scores], axis=1)
+
+    closes, dvol = _fixture_inputs()
+    closes = closes.loc["2022-06-01":"2024-11-30"]
+    assert dvol is not None
+    dvol = dvol.loc["2022-06-01":"2024-11-30"]
+    result = evaluate_news_study(
+        scored,
+        closes=closes,
+        dvol=dvol,
+        is_date_only=is_date_only,
+        include_options=True,
+    )
+    assert result["verdict"] in ("PASS_PROCEED_TO_P4.7A", "FAIL_SKIP_PHASE6")
+    json.dumps(result, allow_nan=False)
+    markdown = format_markdown(result)
+    assert "## Final Gate 0 Verdict" in markdown
+
+    cache_path = tmp_path / "cache.csv"
+    _write_cache(cache_path, scored)
+    cached = _load_cache(cache_path)
+    cols = ["published_at", "sentiment", "prob_neg", "prob_pos"]
+    pd.testing.assert_frame_equal(
+        cached[cols].reset_index(drop=True),
+        scored[cols].reset_index(drop=True),
+        check_exact=True,
+    )
+
+    cached_result = evaluate_news_study(
+        cached,
+        closes=closes,
+        dvol=dvol,
+        is_date_only=is_date_only,
+        include_options=False,
+    )
+    assert cached_result["verdict"] in (
+        "PASS_PROCEED_TO_P4.7A",
+        "FAIL_SKIP_PHASE6",
+    )
+    json.dumps(cached_result, allow_nan=False)
+
+
+def _crash_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:
+    rng = np.random.default_rng(19)
+    dates = pd.date_range("2021-01-01", periods=1350, freq="D")
+    log_ret = rng.normal(0.0, 0.0015, len(dates))
+    crash_decision_days = list(range(300, 1250, 45))
+    for day in crash_decision_days:
+        for offset in range(1, 6):
+            log_ret[day + offset] += -0.018
+    close = pd.Series(100.0 * np.exp(np.cumsum(log_ret)), index=dates)
+    closes = pd.DataFrame({"BTC-USD": close}, index=dates)
+
+    rows = []
+    for position, day in enumerate(dates):
+        stress = any(
+            crash_day - 4 <= position <= crash_day for crash_day in crash_decision_days
+        )
+        if stress:
+            rows.append(
+                {
+                    "published_at": day + pd.Timedelta(hours=10),
+                    "sentiment": -0.90,
+                    "prob_neg": 0.93,
+                    "prob_pos": 0.03,
+                }
+            )
+        else:
+            noise = float(rng.normal(0.0, 0.015))
+            prob_pos = 0.20 + noise / 2.0
+            prob_neg = 0.20 - noise / 2.0
+            rows.append(
+                {
+                    "published_at": day + pd.Timedelta(hours=10),
+                    "sentiment": noise,
+                    "prob_neg": prob_neg,
+                    "prob_pos": prob_pos,
+                }
+            )
+    return closes, pd.DataFrame(rows)
+
+
+def test_signal_recovery_tail_crash_and_gate_pass() -> None:
+    closes, scored = _crash_fixture()
+    result = evaluate_news_study(
+        scored,
+        closes=closes,
+        dvol=None,
+        oos_start="2024-01-01",
+        include_options=False,
+    )
+    crash_rows = [
+        row
+        for row in result["test_b"]
+        if row["test"] == "tail_crash_auroc"
+        and row["feature"] == "resid_neg_sent"
+        and row["horizon"] == 5
+    ]
+    assert len(crash_rows) == 1
+    assert crash_rows[0]["oos_auroc"] is not None
+    assert crash_rows[0]["oos_auroc"] >= 0.80
+    assert crash_rows[0]["oos_p_perm"] is not None
+    assert crash_rows[0]["oos_p_perm"] <= 0.05
+    assert result["verdict"] == "PASS_PROCEED_TO_P4.7A"

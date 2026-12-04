@@ -59,6 +59,19 @@ def test_point_in_time_cutoff_and_date_only_safety(tmp_path: Path) -> None:
     assert pd.Timestamp("2024-06-07") in date_daily.index
 
 
+def test_timestamp_parser_blank_unix_values(tmp_path: Path) -> None:
+    unix_path = tmp_path / "unix_blank.csv"
+    pd.DataFrame(
+        {
+            "timestamp": [1704067200, "", 1704153600, None, 1704240000],
+            "title": ["a", "blank", "b", "blank", "c"],
+        }
+    ).to_csv(unix_path, index=False)
+    unix_news, _ = load_news_csv(unix_path)
+    assert len(unix_news) == 3
+    assert unix_news["published_at"].dt.year.eq(2024).all()
+
+
 def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:
     rng = np.random.default_rng(7)
     dates = pd.date_range("2022-01-01", periods=420, freq="D")

@@ -96,7 +96,10 @@ def _detect_column(columns: Sequence[str], candidates: Sequence[str], kind: str)
 
 def _parse_timestamp_column(values: pd.Series) -> pd.Series:
     numeric = pd.to_numeric(values, errors="coerce")
-    numeric_ratio = float(numeric.notna().mean()) if len(numeric) else 0.0
+    nonblank = values.notna() & values.astype(str).str.strip().ne("")
+    nonblank_count = int(nonblank.sum())
+    numeric_count = int((numeric.notna() & nonblank).sum())
+    numeric_ratio = numeric_count / nonblank_count if nonblank_count else 0.0
     if numeric_ratio >= 0.98:
         finite = numeric.dropna()
         if not finite.empty and float(finite.max()) > 1e12:

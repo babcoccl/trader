@@ -8,6 +8,7 @@ inside ``score_headlines_finbert``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -1020,11 +1021,20 @@ def _cache_metadata_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.meta.json")
 
 
+def _cache_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _cache_is_date_only(path: Path, scored: pd.DataFrame) -> bool:
     metadata_path = _cache_metadata_path(path)
     if metadata_path.exists():
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        return bool(metadata["is_date_only"])
+        if metadata.get("sha256") == _cache_sha256(path):
+            return bool(metadata["is_date_only"])
     cached_midnight = (
         (scored["published_at"].dt.hour == 0)
         & (scored["published_at"].dt.minute == 0)
@@ -1041,7 +1051,8 @@ def _write_cache(path: Path, scored: pd.DataFrame, *, is_date_only: bool) -> Non
     )
     out.to_csv(path, index=False)
     _cache_metadata_path(path).write_text(
-        json.dumps({"is_date_only": bool(is_date_only)}) + "\n",
+        json.dumps({"is_date_only": bool(is_date_only), "sha256": _cache_sha256(path)})
+        + "\n",
         encoding="utf-8",
     )
 

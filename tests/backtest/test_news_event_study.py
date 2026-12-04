@@ -169,6 +169,10 @@ def test_timestamp_parser_mixed_units_compact_dates_inf_and_collision(
     assert cached["published_at"].dt.hour.eq(0).all()
     assert not _cache_is_date_only(cache_path, cached)
 
+    replacement = cached.copy()
+    replacement.to_csv(cache_path, index=False)
+    assert _cache_is_date_only(cache_path, _load_cache(cache_path))
+
 
 def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:
     rng = np.random.default_rng(7)

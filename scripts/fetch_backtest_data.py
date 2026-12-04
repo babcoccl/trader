@@ -18,10 +18,10 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from trader.core.clock import Clock, SystemClock
 
@@ -107,6 +107,7 @@ def main() -> int:
         action="store_true",
         help="write macro_onchain_daily.csv",
     )
+    parser.add_argument("--cot", action="store_true", help="write cme_cot_weekly.csv")
     parser.add_argument(
         "--etf-csv", help="manual ETF flow CSV merged into --factors output"
     )
@@ -125,6 +126,8 @@ def main() -> int:
         write_basis()
     if args.macro_onchain:
         write_macro_onchain()
+    if args.cot:
+        write_cme_cot()
     if (
         args.vol
         or args.funding
@@ -133,6 +136,7 @@ def main() -> int:
         or args.factors
         or args.basis
         or args.macro_onchain
+        or args.cot
     ) and not args.daily:
         return 0
     data = {sym: fetch_daily(pair) for pair, sym in PAIRS.items()}
@@ -167,6 +171,16 @@ FUNDING_PAIRS = {"BTCUSDT": "BTC-USD", "ETHUSDT": "ETH-USD"}
 ALT_INTRADAY_PAIRS = {"SOLUSDT": "SOL-USD", "XRPUSDT": "XRP-USD"}
 INTRADAY_START = datetime(2020, 1, 1, tzinfo=UTC)
 MS_HOUR = 3_600_000
+CFTC_TFF_API = "https://publicreporting.cftc.gov/resource/gpe5-46if.json"
+CME_COT_CONTRACTS = {"BTC": "133741", "ETH": "146021"}
+CME_COT_METRICS = (
+    "oi",
+    "asset_mgr_net",
+    "lev_money_net",
+    "dealer_net",
+    "nonrept_net",
+)
+CME_COT_OUT = OUT.parent / "cme_cot_weekly.csv"
 
 
 def _open(url: str) -> Any:
@@ -798,6 +812,85 @@ def fetch_yahoo_close(symbol: str) -> dict[str, float]:
     for ts, close in pairs:
         out[_utc_day(ts)] = float(close)
     return out
+
+
+def _float_or_nan(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return math.nan
+
+
+def parse_cftc_tff_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Parse one contract's CFTC TFF rows by Tuesday report date."""
+
+    def net(row: dict[str, Any], long_key: str, short_key: str) -> float:
+        long_value = _float_or_nan(row.get(long_key))
+        short_value = _float_or_nan(row.get(short_key))
+        if not math.isfinite(long_value) or not math.isfinite(short_value):
+            return math.nan
+        return long_value - short_value
+
+    out: dict[str, dict[str, float]] = {}
+    for row in rows:
+        report_date = str(row.get("report_date_as_yyyy_mm_dd", ""))[:10]
+        if not report_date:
+            continue
+        out[report_date] = {
+            "oi": _float_or_nan(row.get("open_interest_all")),
+            "asset_mgr_net": net(
+                row, "asset_mgr_positions_long", "asset_mgr_positions_short"
+            ),
+            "lev_money_net": net(
+                row, "lev_money_positions_long", "lev_money_positions_short"
+            ),
+            "dealer_net": net(
+                row, "dealer_positions_long_all", "dealer_positions_short_all"
+            ),
+            "nonrept_net": net(
+                row, "nonrept_positions_long_all", "nonrept_positions_short_all"
+            ),
+        }
+    return out
+
+
+def fetch_cme_cot(code: str) -> list[dict[str, Any]]:
+    """Fetch one zero-API-key CFTC TFF contract history."""
+    query = urllib.parse.urlencode(
+        {
+            "$where": f"cftc_contract_market_code='{code}'",
+            "$order": "report_date_as_yyyy_mm_dd ASC",
+            "$limit": "5000",
+        }
+    )
+    return cast(list[dict[str, Any]], _get(f"{CFTC_TFF_API}?{query}"))
+
+
+def write_cme_cot() -> None:
+    """Write the combined weekly CME BTC/ETH CFTC TFF positioning CSV."""
+    data: dict[str, dict[str, dict[str, float]]] = {}
+    for asset, code in CME_COT_CONTRACTS.items():
+        data[asset] = parse_cftc_tff_rows(fetch_cme_cot(code))
+        time.sleep(0.2)
+    dates = sorted({day for rows in data.values() for day in rows})
+    fields = ["report_date", "release_date"]
+    fields.extend(
+        f"{asset}_{metric}" for asset in CME_COT_CONTRACTS for metric in CME_COT_METRICS
+    )
+    CME_COT_OUT.parent.mkdir(parents=True, exist_ok=True)
+    with CME_COT_OUT.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(fields)
+        for day in dates:
+            release_date = (date.fromisoformat(day) + timedelta(days=3)).isoformat()
+            row: list[str | float] = [day, release_date]
+            for asset in CME_COT_CONTRACTS:
+                values = data[asset].get(day, {})
+                for metric in CME_COT_METRICS:
+                    value = values.get(metric, math.nan)
+                    row.append(value if math.isfinite(value) else "")
+            writer.writerow(row)
+    print(f"wrote {CME_COT_OUT} ({len(dates)} weeks)")
 
 
 def write_macro_onchain(clock: Clock | None = None) -> None:

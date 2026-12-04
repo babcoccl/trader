@@ -19,6 +19,11 @@ import pandas as pd
 
 from trader.backtest import service
 from trader.backtest import stats as bt_stats
+from trader.backtest.cot_calendar_factors import (
+    cot_align_daily,
+    cot_rolling_index,
+    tom_window_series,
+)
 from trader.backtest.macro_factors import (
     cusum_vol_shift,
     dxy_chg,
@@ -388,6 +393,50 @@ FACTOR_SPECS: dict[str, dict[str, Any]] = {
         "bounds": {"window": [5, 60]},
         "fn": hyg_mom,
     },
+    "cme_cot_asset_mgr_idx": {
+        "category": "cme_cot",
+        "cot_cols": ("{A}_asset_mgr_net",),
+        "params": {"lookback_weeks": 156},
+        "bounds": {"lookback_weeks": [26, 260]},
+    },
+    "cme_cot_lev_money_idx": {
+        "category": "cme_cot",
+        "cot_cols": ("{A}_lev_money_net",),
+        "params": {"lookback_weeks": 156},
+        "bounds": {"lookback_weeks": [26, 260]},
+    },
+    "cme_cot_nonrept_idx": {
+        "category": "cme_cot",
+        "cot_cols": ("{A}_nonrept_net",),
+        "params": {"lookback_weeks": 156},
+        "bounds": {"lookback_weeks": [26, 260]},
+    },
+    "cme_cot_smart_minus_small": {
+        "category": "cme_cot",
+        "cot_cols": ("{A}_asset_mgr_net", "{A}_nonrept_net"),
+        "params": {"lookback_weeks": 156},
+        "bounds": {"lookback_weeks": [26, 260]},
+    },
+    "tom_window_classic": {
+        "category": "calendar",
+        "causal": True,
+        "params": {"pre_month_end_days": 2, "post_month_start_days": 4},
+        "bounds": {
+            "pre_month_end_days": [1, 7],
+            "post_month_start_days": [1, 7],
+        },
+        "fn": tom_window_series,
+    },
+    "tom_window_modern": {
+        "category": "calendar",
+        "causal": True,
+        "params": {"pre_month_end_days": 4, "post_month_start_days": 1},
+        "bounds": {
+            "pre_month_end_days": [1, 7],
+            "post_month_start_days": [1, 7],
+        },
+        "fn": tom_window_series,
+    },
     "cusum_vol_shift": {
         "category": "vol",
         "params": {"window": 60},
@@ -440,6 +489,7 @@ def compute_asset_factors(
     param_overrides: dict[str, dict[str, Any]] | None = None,
     external: pd.DataFrame | None = None,
     vol_index: pd.DataFrame | None = None,
+    factor_names: tuple[str, ...] | None = None,
 ) -> dict[str, pd.Series]:
     """Factors for one asset: single-asset factors use that asset's close."""
     overrides = param_overrides or {}
@@ -458,8 +508,12 @@ def compute_asset_factors(
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     basis_data = service.load_basis(service.BASIS_CSV)
     macro_onchain = service.load_macro_onchain(service.MACRO_ONCHAIN_CSV)
+    cme_cot = service.load_cme_cot(service.CME_COT_CSV)
+    selected = set(factor_names) if factor_names is not None else None
     out: dict[str, pd.Series] = {}
     for name, spec in FACTOR_SPECS.items():
+        if selected is not None and name not in selected:
+            continue
         params = {**spec["params"], **overrides.get(name, {})}
         cat = spec["category"]
         if cat == "intraday":
@@ -509,6 +563,43 @@ def compute_asset_factors(
                     continue
                 fser = funding[col].astype(float).reindex(closes.index)
                 raw = _basis_minus_funding(front, fser, **params)
+        elif cat == "cme_cot":
+            cot_cols = cast(tuple[str, ...], spec["cot_cols"])
+            required_cols = [c.format(A=asset) for c in cot_cols]
+            if (
+                cme_cot is None
+                or "report_date" not in cme_cot.columns
+                or "release_date" not in cme_cot.columns
+                or any(c not in cme_cot.columns for c in required_cols)
+            ):
+                out[name] = pd.Series(np.nan, index=closes.index, dtype=float)
+                continue
+            report_dates = pd.DatetimeIndex(cme_cot["report_date"])
+            release_dates = pd.DatetimeIndex(cme_cot["release_date"])
+            lookback_weeks = int(params.get("lookback_weeks", 156))
+
+            weekly = pd.Series(
+                cme_cot[required_cols[0]].to_numpy(dtype=float), index=report_dates
+            )
+            weekly_index = cot_rolling_index(weekly, lookback_weeks=lookback_weeks)
+            raw = cot_align_daily(
+                weekly_index,
+                release_dates,
+                cast(pd.DatetimeIndex, closes.index),
+            )
+            if name == "cme_cot_smart_minus_small":
+                small_weekly = pd.Series(
+                    cme_cot[required_cols[1]].to_numpy(dtype=float),
+                    index=report_dates,
+                )
+                small_index = cot_rolling_index(
+                    small_weekly, lookback_weeks=lookback_weeks
+                )
+                raw = raw - cot_align_daily(
+                    small_index,
+                    release_dates,
+                    cast(pd.DatetimeIndex, closes.index),
+                )
         elif cat == "onchain":
             macro_cols = cast(tuple[str, ...], spec["macro_cols"])
             if macro_onchain is None or any(
@@ -706,6 +797,7 @@ def run_board(
     start: str | None = None,
     end: str | None = None,
     target: Literal["return", "vrp"] = "return",
+    factor_names: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
     """Score every (factor, asset, horizon) across IS/OOS/full splits.
 
@@ -716,6 +808,10 @@ def run_board(
     ``VOL_IS_START`` / ``VOL_IS_END``.
     """
     validate_param_overrides(param_overrides)
+    if factor_names is not None:
+        for name in factor_names:
+            if name not in FACTOR_SPECS:
+                raise ValueError(f"unknown factor {name!r}")
     opens, closes = load_prices()
     # Pass the path explicitly: the loaders' defaults bound the bundled
     # paths at definition time, so CSV overrides need this.
@@ -728,6 +824,7 @@ def run_board(
     macro_events = service.load_macro_events(service.MACRO_EVENTS_CSV)
     basis_data = service.load_basis(service.BASIS_CSV)
     macro_onchain = service.load_macro_onchain(service.MACRO_ONCHAIN_CSV)
+    cme_cot = service.load_cme_cot(service.CME_COT_CSV)
     rmask = regime_mask(closes, regime_filter)
     is_start = VOL_IS_START if target == "vrp" else IS_START
     is_end = VOL_IS_END if target == "vrp" else IS_END
@@ -739,7 +836,7 @@ def run_board(
         if col not in closes.columns:
             continue
         factors = compute_asset_factors(
-            closes, funding, asset, param_overrides, external, vol_index
+            closes, funding, asset, param_overrides, external, vol_index, factor_names
         )
         open_col = opens[col] if col in opens.columns else None
         dvol_col = f"{asset}-USD_dvol_close"
@@ -774,6 +871,11 @@ def run_board(
                 missing = (
                     basis_data is None
                     or f"{asset}-USD_front_basis_ann" not in basis_data.columns
+                )
+            elif cat == "cme_cot":
+                cot_cols = cast(tuple[str, ...], spec["cot_cols"])
+                missing = cme_cot is None or any(
+                    c.format(A=asset) not in cme_cot.columns for c in cot_cols
                 )
             elif cat in {"onchain", "macro"}:
                 missing = macro_onchain is None or any(

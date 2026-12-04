@@ -72,6 +72,8 @@ def main() -> None:
     parser.add_argument("--macro-events-csv", help="macro_events.csv path")
     parser.add_argument("--basis-csv", help="futures_basis_daily.csv path")
     parser.add_argument("--macro-onchain-csv", help="macro_onchain_daily.csv path")
+    parser.add_argument("--cme-cot-csv", help="cme_cot_weekly.csv path")
+    parser.add_argument("--factors", help="comma-separated factor-board names")
     parser.add_argument("--target", choices=["return", "vrp"], default="return")
     parser.add_argument("--vol-csv", help="vol_index_daily.csv path")
     parser.add_argument(
@@ -209,6 +211,8 @@ def main() -> None:
             service.BASIS_CSV = Path(args.basis_csv)
         if args.macro_onchain_csv:
             service.MACRO_ONCHAIN_CSV = Path(args.macro_onchain_csv)
+        if args.cme_cot_csv:
+            service.CME_COT_CSV = Path(args.cme_cot_csv)
         horizons = tuple(
             int(h.strip())
             for h in (
@@ -230,6 +234,9 @@ def main() -> None:
             start=args.start,
             end=args.end,
             target=args.target,
+            factor_names=tuple(f.strip() for f in args.factors.split(",") if f.strip())
+            if args.factors
+            else None,
         )
         if args.format == "json":
             print(json.dumps(board_rows, default=str, indent=2, allow_nan=False))

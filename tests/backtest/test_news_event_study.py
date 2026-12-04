@@ -413,3 +413,21 @@ def test_signal_recovery_tail_crash_and_gate_pass() -> None:
     assert crash_rows[0]["oos_p_perm"] is not None
     assert crash_rows[0]["oos_p_perm"] <= 0.05
     assert result["verdict"] == "PASS_PROCEED_TO_P4.7A"
+
+
+def test_load_news_csv_drops_missing_text_rows(tmp_path: Path) -> None:
+    """Missing/NaN headlines must be dropped (not passed as NaN or 'nan' to FinBERT)."""
+    csv_path = tmp_path / "missing_titles.csv"
+    csv_path.write_text(
+        "date,title\n"
+        "2024-06-05T10:00:00Z,Bitcoin rallies on ETF inflows\n"
+        "2024-06-05T11:00:00Z,\n"
+        "2024-06-05T12:00:00Z,   \n"
+        "2024-06-05T13:00:00Z,Ethereum volume climbs\n",
+        encoding="utf-8",
+    )
+    loaded, is_date_only = load_news_csv(csv_path)
+    assert is_date_only is False
+    texts = loaded["text"].tolist()
+    assert texts == ["Bitcoin rallies on ETF inflows", "Ethereum volume climbs"]
+    assert all(isinstance(t, str) and t != "" for t in texts)

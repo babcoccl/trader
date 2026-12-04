@@ -190,14 +190,17 @@ def load_news_csv(
         numeric_time.notna() & ~compact_numeric_date
     )
     shift_bare_dates = bool(bare_date.any()) and bool(timed_text.any())
+    text_valid = raw[text_col].notna()
+    text_series = raw[text_col].fillna("").astype(str).str.strip()
     out = pd.DataFrame(
         {
             "published_at": parsed_times,
-            "text": raw[text_col].astype(str).str.strip(),
+            "text": text_series,
+            "_text_valid": text_valid,
             "_shift_bare_date": bare_date,
         }
     )
-    out = out[out["published_at"].notna() & (out["text"] != "")]
+    out = out[out["published_at"].notna() & out["_text_valid"] & (out["text"] != "")]
     dedupe_keys = ["published_at", "text"]
     if shift_bare_dates:
         dedupe_keys.append("_shift_bare_date")
@@ -207,7 +210,7 @@ def load_news_csv(
         out.loc[bare_rows, "published_at"] = out.loc[
             bare_rows, "published_at"
         ] + pd.Timedelta(days=1)
-    out = out.drop(columns=["_shift_bare_date"])
+    out = out.drop(columns=["_text_valid", "_shift_bare_date"])
     out = out.sort_values("published_at").reset_index(drop=True)
     if out.empty:
         return out, False
@@ -279,11 +282,23 @@ def score_headlines_finbert(
     if not pos_ids or not neg_ids:
         raise RuntimeError(f"model labels lack positive/negative entries: {id2label}")
 
-    prob_pos = np.zeros(len(texts), dtype=float)
-    prob_neg = np.zeros(len(texts), dtype=float)
+    total_texts = len(texts)
+    prob_pos = np.zeros(total_texts, dtype=float)
+    prob_neg = np.zeros(total_texts, dtype=float)
+    print(
+        f"[finbert] scoring {total_texts:,} headlines on {device} "
+        f"(batch_size={batch_size})...",
+        file=sys.stderr,
+        flush=True,
+    )
     with torch.inference_mode():
-        for start in range(0, len(texts), batch_size):
-            batch = list(texts[start : start + batch_size])
+        for batch_idx, start in enumerate(range(0, total_texts, batch_size), start=1):
+            batch = [
+                ""
+                if (item is None or (isinstance(item, float) and math.isnan(item)))
+                else str(item)
+                for item in texts[start : start + batch_size]
+            ]
             encoded = tokenizer(
                 batch,
                 padding=True,
@@ -302,6 +317,13 @@ def score_headlines_finbert(
             end = start + len(batch)
             prob_pos[start:end] = probs[:, pos_ids].sum(axis=1)
             prob_neg[start:end] = probs[:, neg_ids].sum(axis=1)
+            if batch_idx % 20 == 0 or end == total_texts:
+                pct = 100.0 * end / max(total_texts, 1)
+                print(
+                    f"[finbert] {end:,}/{total_texts:,} ({pct:.1f}%)",
+                    file=sys.stderr,
+                    flush=True,
+                )
     return _score_frame(prob_neg, prob_pos)
 
 
@@ -1002,7 +1024,7 @@ def format_markdown(result: dict[str, Any]) -> str:
 
 
 def _load_cache(path: Path) -> pd.DataFrame:
-    cached = pd.read_csv(path)
+    cached = pd.read_csv(path, float_precision="round_trip")
     required = {"published_at", "sentiment", "prob_neg", "prob_pos"}
     missing = required.difference(cached.columns)
     if missing:

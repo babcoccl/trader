@@ -59,9 +59,10 @@ def test_failure_isolated_and_recorded(engine, monkeypatch) -> None:
         )
 
 
-def test_grid_is_the_intraday_sleeve() -> None:
-    """Spec G5: the grid sleeve is the runner's intraday entry."""
-    assert [m.NAME for m in runner.INTRADAY] == ["grid"]
+def test_runner_schedules_only_validated_options_sleeve() -> None:
+    """Spec P7.0: only vrp_regime_options runs daily; nothing intraday."""
+    assert [m.NAME for m in runner.DAILY] == ["vrp_regime_options"]
+    assert runner.INTRADAY == ()
 
 
 def test_intraday_failure_isolated_and_recorded(engine, monkeypatch) -> None:

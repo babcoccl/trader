@@ -79,34 +79,52 @@ def _counts(session: Session) -> dict[str, int]:
 
 
 def test_shadow_run_writes_no_trading_rows(engine, session) -> None:
-    """Around a ``runner.run`` that buys and a later one that sells, the
-    row counts of the trading tables do not change."""
-    day = TODAY - timedelta(days=20)
-    for symbol in ("BTC-USD", "ETH-USD"):
-        add_daily(session, symbol, day.date(), [100.0] * 19 + [80.0])
-        add_daily_decision(session, symbol, TODAY + timedelta(hours=1), "mixed")
-        add_5m(session, symbol, NOW - timedelta(minutes=5), 100.0)
+    """P7.0: around ``runner.run`` calls where ``vrp_regime_options`` opens
+    a paper option cycle on a US weekday, the row counts of the trading
+    tables do not change."""
+    from decimal import Decimal
+
+    from trader.ledger.models import VolIndex
+
+    # 61 DVOL closes ending the day before TODAY: latest 0.65 over a 0.40
+    # history, so dvol >= 0.45 and its trailing percentile is 1.0.
+    for i in range(61):
+        day = TODAY - timedelta(days=61 - i)
+        close = Decimal("0.40") if i < 60 else Decimal("0.65")
+        session.add(
+            VolIndex(
+                symbol="BTC-USD",
+                time=day,
+                open=close,
+                high=close,
+                low=close,
+                close=close,
+            )
+        )
+    add_daily(session, "BTC-USD", (TODAY - timedelta(days=30)).date(), [100.0] * 30)
+    add_daily_decision(session, "BTC-USD", TODAY + timedelta(hours=1), "uptrend")
+    add_5m(session, "BTC-USD", NOW - timedelta(minutes=5), 90000.0)
     session.commit()
 
     before = _counts(session)
     runner.run(_factory(engine), FrozenClock(NOW))
     with Session(engine) as s:
         assert _counts(s) == before
+        from trader.ledger.models import ShadowMark, ShadowTrade
 
-    later = NOW + timedelta(days=5)
+        # The sleeve did open a paper option cycle hypothetically.
+        assert s.scalar(select(func.count()).select_from(ShadowTrade)) == 1
+        assert s.scalar(select(func.count()).select_from(ShadowMark)) == 1
+
+    later = NOW + timedelta(days=3)
     tick = later.replace(hour=0, minute=0, second=0, microsecond=0)
-    for symbol in ("BTC-USD", "ETH-USD"):
-        add_daily_decision(session, symbol, tick + timedelta(hours=1), "mixed")
-        add_5m(session, symbol, later - timedelta(minutes=5), 100.0)
+    add_daily_decision(session, "BTC-USD", tick + timedelta(hours=1), "uptrend")
+    add_5m(session, "BTC-USD", later - timedelta(minutes=5), 90000.0)
     session.commit()
     before = _counts(session)
     runner.run(_factory(engine), FrozenClock(later))
     with Session(engine) as s:
         assert _counts(s) == before
-        # And the sleeve did trade hypothetically.
-        from trader.ledger.models import ShadowMark, ShadowTrade
+        from trader.ledger.models import ShadowMark
 
-        assert s.scalar(select(func.count()).select_from(ShadowTrade)) == 4
-        # Three marks per run day: dip, funding and the grid sleeve
-        # (spec G5, in the runner but never trading).
-        assert s.scalar(select(func.count()).select_from(ShadowMark)) == 6
+        assert s.scalar(select(func.count()).select_from(ShadowMark)) == 2

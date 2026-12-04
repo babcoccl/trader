@@ -26,6 +26,7 @@ from trader.api.routes import (
     settings,
     shadow,
     status,
+    strategies,
     subsidy,
 )
 from trader.core.config import get_settings
@@ -79,6 +80,7 @@ for r in (
     backtest.factor_router,
     rules.router,
     shadow.router,
+    strategies.router,
     subsidy.router,
     settings.router,
     controls.router,

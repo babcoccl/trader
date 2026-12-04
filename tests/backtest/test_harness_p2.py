@@ -96,6 +96,9 @@ def test_data_availability_marks_missing_inputs(
         "ALT_INTRADAY_CSV",
         "FACTORS_CSV",
         "VOL_INDEX_CSV",
+        "BASIS_CSV",
+        "MACRO_ONCHAIN_CSV",
+        "CME_COT_CSV",
     ):
         monkeypatch.setattr(service, attr, tmp_path / f"{attr.lower()}.csv")
 

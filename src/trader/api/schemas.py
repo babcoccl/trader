@@ -294,6 +294,146 @@ class ShadowOut(BaseModel):
     sleeves: list[ShadowSleeveOut]
 
 
+class OptionLegOut(BaseModel):
+    side: Literal["put", "call"]
+    is_short: bool
+    strike: float
+
+
+class StrategyPositionOut(BaseModel):
+    symbol: str
+    kind: Literal["spot", "option_cycle"]
+    quantity: Decimal | None = None
+    entry_price: Decimal | None = None
+    mark_price: Decimal | None = None
+    value_usd: Decimal | None = None
+    weight: float | None = None
+    unrealized_pnl_usd: Decimal | None = None
+    stop_price: Decimal | None = None
+    structure: str | None = None  # "put_credit" | "iron_condor"
+    execution_target: str | None = None  # "IBIT"
+    expiry: date | None = None
+    dte_days: int | None = None
+    legs: list[OptionLegOut] = Field(default_factory=list)
+    credit_per_unit: float | None = None
+    mtm_debit_per_unit: float | None = None
+    max_risk_pct: float | None = None
+    tp_target_pct: float | None = None
+    tp_progress_pct: float | None = None
+    opened_at: datetime | None = None
+
+
+class StrategyClosedTradeOut(BaseModel):
+    symbol: str
+    opened_at: datetime
+    closed_at: datetime
+    entry_price: Decimal
+    exit_price: Decimal | None
+    pnl_usd: Decimal | None
+    exit_reason: str | None
+    structure: str | None = None
+    dvol_entry: float | None = None
+
+
+class StrategySeriesPointOut(BaseModel):
+    day: date
+    equity_usd: Decimal
+    drawdown_pct: float
+
+
+class StrategyIncubationOut(BaseModel):
+    started_on: date | None
+    days_elapsed: int
+    target_days: int = 56
+    progress_pct: float
+    status: Literal["not_started", "incubating", "ready"]
+
+
+class StrategyGateStateOut(BaseModel):
+    regime: str | None
+    rules_positive: int | None
+    dvol: float | None
+    dvol_pct: float | None
+    dvol_gate_passed: bool | None
+    active_structure: str
+    allowed_now: bool
+    quit_dd_breached: bool = False
+    note: str | None = None
+
+
+class StrategyOut(BaseModel):
+    id: str
+    title: str
+    description: str
+    sleeve_type: Literal["spot", "options"]
+    mode: Literal["paper", "live"]
+    target_weight: float
+    current_weight: float | None
+    drift_pct: float | None
+    equity_usd: Decimal | None
+    starting_equity_usd: Decimal
+    return_pct: float | None
+    drawdown_pct: float | None
+    worst_drawdown_pct: float | None
+    risk_limit_pct: float
+    risk_headroom_pct: float | None
+    closed_trades: int
+    winning_trades: int
+    fees_usd: Decimal
+    last_updated: date | None
+    incubation: StrategyIncubationOut
+    gate: StrategyGateStateOut
+    open_positions: list[StrategyPositionOut]
+    recent_closed: list[StrategyClosedTradeOut]
+    series: list[StrategySeriesPointOut]
+
+
+class IncubationConePointOut(BaseModel):
+    day: int
+    p10_pct: float
+    p50_pct: float
+    p90_pct: float
+
+
+class PortfolioSeriesPointOut(BaseModel):
+    day: date
+    combined_equity_usd: Decimal
+    spot_equity_usd: Decimal | None
+    options_equity_usd: Decimal | None
+    drawdown_pct: float
+    btc_benchmark_usd: Decimal | None
+    btc_eth_benchmark_usd: Decimal | None
+    cone_p10_usd: Decimal | None
+    cone_p50_usd: Decimal | None
+    cone_p90_usd: Decimal | None
+
+
+class PortfolioRollupOut(BaseModel):
+    mode: Literal["paper", "live"]
+    combined_equity_usd: Decimal | None
+    starting_equity_usd: Decimal
+    return_pct: float | None
+    drawdown_pct: float | None
+    halt_limit_pct: float
+    target_weights: dict[str, float]
+    actual_weights: dict[str, float]
+    max_drift_pct: float
+    rebalance_cadence: Literal["monthly"] = "monthly"
+    days_until_rebalance: int
+    next_rebalance_date: date
+    active_correlation_ref: float = 0.19
+    cone_dd95_ref: float = -0.206
+    in_incubation_cone: bool | None
+    incubation: StrategyIncubationOut
+    series: list[PortfolioSeriesPointOut]
+    cone: list[IncubationConePointOut]
+
+
+class StrategiesOut(BaseModel):
+    portfolio: PortfolioRollupOut
+    strategies: list[StrategyOut]
+
+
 class SubsidyFillOut(BaseModel):
     time: datetime
     side: str

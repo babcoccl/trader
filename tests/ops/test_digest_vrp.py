@@ -37,12 +37,10 @@ def _digest_session(
         MagicMock(all=MagicMock(return_value=[])),  # completed_events
         [],  # completed_plans
         MagicMock(all=MagicMock(return_value=[])),  # alarm_events
-        MagicMock(first=MagicMock(return_value=mark)),  # vrp_condor mark
+        MagicMock(first=MagicMock(return_value=mark)),  # vrp_regime_options mark
     ]
     if mark is not None:
         scalars_results.append(closed_rows)
-    # P4.2b: no vrp_regime_options marks in these tests.
-    scalars_results.append(MagicMock(first=MagicMock(return_value=None)))
     sess.scalars.side_effect = scalars_results
     sess.scalar.side_effect = [
         None,  # first EquitySnapshot
@@ -54,11 +52,11 @@ def _digest_session(
     return sess
 
 
-def test_digest_renders_vrp_condor_when_flat(
+def test_digest_renders_vrp_regime_options_when_flat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mark = ShadowMark(
-        sleeve="vrp_condor",
+        sleeve="vrp_regime_options",
         day=date(2026, 12, 1),
         equity_usd=Decimal("10240.50"),
         cash_usd=Decimal("10240.50"),
@@ -74,21 +72,21 @@ def test_digest_renders_vrp_condor_when_flat(
         closed_pnls=[Decimal("150"), Decimal("120"), Decimal("-30")],
     )
     row = digest.build(sess, date(2026, 12, 1))
-    assert "## Options shadow (vrp_condor)" in row.body_md
+    assert "## Options paper (vrp_regime_options)" in row.body_md
     assert "Equity: $10,240.50" in row.body_md
     assert "Status: flat" in row.body_md
     assert "Closed: 2W/1L" in row.body_md
     assert "flat regime=downtrend" in row.body_md
-    assert row.stats["vrp_condor"]["status"] == "flat"
-    assert row.stats["vrp_condor"]["wins"] == 2
-    assert row.stats["vrp_condor"]["losses"] == 1
+    assert row.stats["vrp_regime_options"]["status"] == "flat"
+    assert row.stats["vrp_regime_options"]["wins"] == 2
+    assert row.stats["vrp_regime_options"]["losses"] == 1
 
 
-def test_digest_renders_vrp_condor_when_open(
+def test_digest_renders_vrp_regime_options_when_open(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mark = ShadowMark(
-        sleeve="vrp_condor",
+        sleeve="vrp_regime_options",
         day=date(2026, 12, 1),
         equity_usd=Decimal("10110.00"),
         cash_usd=Decimal("10260.00"),
@@ -100,20 +98,20 @@ def test_digest_renders_vrp_condor_when_open(
     )
     sess = _digest_session(monkeypatch, mark=mark, closed_pnls=[Decimal("110")])
     row = digest.build(sess, date(2026, 12, 1))
-    assert "## Options shadow (vrp_condor)" in row.body_md
+    assert "## Options paper (vrp_regime_options)" in row.body_md
     assert "Status: open" in row.body_md
     assert "Closed: 1W/0L" in row.body_md
     assert "holding 4d left mtm=+1.10%" in row.body_md
-    assert row.stats["vrp_condor"]["open_trades"] == 1
+    assert row.stats["vrp_regime_options"]["open_trades"] == 1
 
 
-def test_digest_omits_vrp_condor_when_no_marks(
+def test_digest_omits_vrp_regime_options_when_no_marks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sess = _digest_session(monkeypatch, mark=None, closed_pnls=[])
     row = digest.build(sess, date(2026, 12, 1))
-    assert "## Options shadow (vrp_condor)" not in row.body_md
-    assert "vrp_condor" not in row.stats
+    assert "## Options paper (vrp_regime_options)" not in row.body_md
+    assert "vrp_regime_options" not in row.stats
 
 
 def test_vrp_condor_quote_provider_and_fallback(

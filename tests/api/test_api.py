@@ -933,7 +933,7 @@ def _seed_shadow(s: Session) -> None:
     day = NOW.date() - timedelta(days=3)
     s.add(
         ShadowMark(
-            sleeve="dip",
+            sleeve="vrp_regime_options",
             day=day,
             equity_usd=Decimal("10000"),
             cash_usd=Decimal("10000"),
@@ -949,7 +949,7 @@ def _seed_shadow(s: Session) -> None:
     )
     s.add(
         ShadowMark(
-            sleeve="dip",
+            sleeve="vrp_regime_options",
             day=day + timedelta(days=1),
             equity_usd=Decimal("9900"),
             cash_usd=Decimal("7500"),
@@ -962,7 +962,7 @@ def _seed_shadow(s: Session) -> None:
     )
     s.add(
         ShadowTrade(
-            sleeve="dip",
+            sleeve="vrp_regime_options",
             symbol="BTC-USD",
             opened_at=NOW - timedelta(days=2),
             entry_price=Decimal("60000"),
@@ -974,7 +974,7 @@ def _seed_shadow(s: Session) -> None:
     )
     s.add(
         ShadowTrade(
-            sleeve="dip",
+            sleeve="vrp_regime_options",
             symbol="ETH-USD",
             opened_at=NOW - timedelta(days=10),
             entry_price=Decimal("3000"),
@@ -999,17 +999,14 @@ def test_shadow(seeded) -> None:
     with Session(engine) as s:
         _seed_shadow(s)
     body = client.get("/api/shadow").json()
-    # Funding joined in G4, vrp_condor in P3.3, grid in G5, vrp_regime_options in P4.2b.
-    assert [s["name"] for s in body["sleeves"]] == [
-        "dip",
-        "funding",
-        "vrp_condor",
-        "vrp_regime_options",
-        "grid",
-    ]
+    # P7.0: only the validated options sleeve still runs.
+    assert [s["name"] for s in body["sleeves"]] == ["vrp_regime_options"]
     slv = body["sleeves"][0]
-    assert slv["title"] == "Dip-buying in a mixed regime"
-    assert "25%" in slv["description"]
+    assert (
+        slv["title"]
+        == "IBIT/BTC regime-matched VRP options (put credit up, condor mixed)"
+    )
+    assert "put credit spread" in slv["description"]
     assert slv["started_on"] == str(NOW.date() - timedelta(days=3))
     assert slv["days"] == 2
     assert float(slv["equity_usd"]) == 9900
@@ -1038,7 +1035,7 @@ def test_shadow_empty_state(seeded) -> None:
     _login(client)
     body = client.get("/api/shadow").json()
     slv = body["sleeves"][0]
-    assert slv["name"] == "dip"
+    assert slv["name"] == "vrp_regime_options"
     for key in (
         "started_on",
         "equity_usd",

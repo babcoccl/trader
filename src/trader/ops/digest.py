@@ -396,12 +396,12 @@ def build(session: Session, day: date) -> Digest:
     lines.append("")
 
     vrp_summaries: dict[str, dict[str, Any]] = {}
-    for sleeve_name in ("vrp_condor", "vrp_regime_options"):
+    for sleeve_name in ("vrp_regime_options",):
         summary = _vrp_condor_summary(session, day, sleeve=sleeve_name)
         if summary is None:
             continue
         vrp_summaries[sleeve_name] = summary
-        lines.append(f"## Options shadow ({sleeve_name})")
+        lines.append(f"## Options paper ({sleeve_name})")
         quit_alert = " | QUIT_DD ALERT" if summary.get("quit_dd_breached") else ""
         lines.append(
             f"- Equity: {_money(Decimal(summary['equity_usd']))} | "

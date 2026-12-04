@@ -296,6 +296,7 @@ IBIT_OPTIONS_CSV = DATA_DIR / "ibit_options_eod.csv"
 MACRO_EVENTS_CSV = DATA_DIR / "macro_events.csv"
 BASIS_CSV = DATA_DIR / "futures_basis_daily.csv"
 MACRO_ONCHAIN_CSV = DATA_DIR / "macro_onchain_daily.csv"
+CME_COT_CSV = DATA_DIR / "cme_cot_weekly.csv"
 
 
 def load_funding(path: Path = FUNDING_CSV) -> pd.DataFrame | None:
@@ -365,6 +366,13 @@ def load_macro_onchain(path: Path = MACRO_ONCHAIN_CSV) -> pd.DataFrame | None:
     return pd.read_csv(path, parse_dates=["date"]).set_index("date")
 
 
+def load_cme_cot(path: Path = CME_COT_CSV) -> pd.DataFrame | None:
+    """Weekly CME BTC/ETH CFTC TFF positioning. None if absent."""
+    if not path.exists():
+        return None
+    return pd.read_csv(path, parse_dates=["report_date", "release_date"])
+
+
 def _read_intraday_csv(csv_path: Path) -> dict[str, pd.DataFrame]:
     d = pd.read_csv(csv_path, parse_dates=["timestamp"]).set_index("timestamp")
     symbols = [c[: -len("_open")] for c in d.columns if c.endswith("_open")]
@@ -402,6 +410,7 @@ def data_availability() -> dict[str, dict[str, str | bool]]:
         ("vol_index", VOL_INDEX_CSV),
         ("basis", BASIS_CSV),
         ("macro_onchain", MACRO_ONCHAIN_CSV),
+        ("cme_cot", CME_COT_CSV),
     ):
         if not path.exists():
             out[name] = {"status": "missing"}

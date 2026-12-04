@@ -125,14 +125,33 @@ def _parse_datetime_values(values: pd.Series) -> pd.Series:
 def _parse_timestamp_column(values: pd.Series) -> pd.Series:
     numeric = pd.to_numeric(values, errors="coerce")
     nonblank = values.notna() & values.astype(str).str.strip().ne("")
-    numeric_valid = numeric.notna() & nonblank
-    finite = numeric.loc[numeric_valid]
+    numeric_like = numeric.notna() & nonblank
+    finite_numeric = numeric_like & pd.Series(np.isfinite(numeric), index=values.index)
     text_parsed = _parse_datetime_values(values)
-    if not finite.empty and float(finite.max()) > 1e9:
-        unit = "ms" if float(finite.max()) > 1e12 else "s"
-        numeric_parsed = pd.to_datetime(numeric, unit=unit, utc=True, errors="coerce")
-        return numeric_parsed.where(numeric_valid, text_parsed)
-    return text_parsed
+
+    numeric_parsed = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns, UTC]")
+    numeric_float = numeric.astype(float)
+    integer_numeric = finite_numeric & np.isclose(numeric_float % 1.0, 0.0)
+    compact_date = integer_numeric & numeric_float.between(19000101.0, 21001231.0)
+    unix_seconds = (
+        finite_numeric & numeric_float.gt(1e9) & numeric_float.le(1e12) & ~compact_date
+    )
+    unix_milliseconds = finite_numeric & numeric_float.gt(1e12)
+    if compact_date.any():
+        compact_text = numeric_float.loc[compact_date].astype(np.int64).astype(str)
+        numeric_parsed.loc[compact_date] = pd.to_datetime(
+            compact_text, format="%Y%m%d", utc=True, errors="coerce"
+        )
+    if unix_seconds.any():
+        numeric_parsed.loc[unix_seconds] = pd.to_datetime(
+            numeric.loc[unix_seconds], unit="s", utc=True, errors="coerce"
+        )
+    if unix_milliseconds.any():
+        numeric_parsed.loc[unix_milliseconds] = pd.to_datetime(
+            numeric.loc[unix_milliseconds], unit="ms", utc=True, errors="coerce"
+        )
+    parsed = numeric_parsed.where(numeric_like, text_parsed)
+    return parsed.astype("datetime64[ns, UTC]")
 
 
 def load_news_csv(
@@ -156,18 +175,22 @@ def load_news_csv(
     raw_time_text = raw[time_col].astype(str).str.strip()
     bare_date = raw_time_text.str.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}")
     timed_text = raw_time_text.str.contains(r"[:T ]", regex=True)
-    if bool(bare_date.any()) and bool(timed_text.any()):
-        parsed_times = parsed_times.where(
-            ~bare_date, parsed_times + pd.Timedelta(days=1)
-        )
+    shift_bare_dates = bool(bare_date.any()) and bool(timed_text.any())
     out = pd.DataFrame(
         {
             "published_at": parsed_times,
             "text": raw[text_col].astype(str).str.strip(),
+            "_shift_bare_date": bare_date,
         }
     )
     out = out[out["published_at"].notna() & (out["text"] != "")]
     out = out.drop_duplicates(subset=["published_at", "text"])
+    if shift_bare_dates:
+        bare_rows = out["_shift_bare_date"].astype(bool)
+        out.loc[bare_rows, "published_at"] = out.loc[
+            bare_rows, "published_at"
+        ] + pd.Timedelta(days=1)
+    out = out.drop(columns=["_shift_bare_date"])
     out = out.sort_values("published_at").reset_index(drop=True)
     if out.empty:
         return out, False
@@ -176,7 +199,7 @@ def load_news_csv(
         & (out["published_at"].dt.minute == 0)
         & (out["published_at"].dt.second == 0)
     )
-    return out, bool(float(midnight.mean()) >= 0.98)
+    return out, bool(float(midnight.mean()) >= 0.98) and not shift_bare_dates
 
 
 def _score_frame(prob_neg: np.ndarray, prob_pos: np.ndarray) -> pd.DataFrame:
@@ -969,7 +992,7 @@ def _load_cache(path: Path) -> pd.DataFrame:
         raise ValueError(f"cache missing columns: {sorted(missing)}")
     cached["published_at"] = pd.to_datetime(
         cached["published_at"], utc=True, errors="coerce"
-    )
+    ).astype("datetime64[ns, UTC]")
     return (
         cached.dropna(subset=["published_at"])
         .sort_values("published_at")

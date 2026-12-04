@@ -118,6 +118,37 @@ def test_timestamp_parser_mixed_iso_precision(tmp_path: Path) -> None:
     assert iso_news.loc[1, "published_at"].microsecond == 123456
 
 
+def test_timestamp_parser_mixed_units_compact_dates_inf_and_collision(
+    tmp_path: Path,
+) -> None:
+    mixed_path = tmp_path / "mixed_numeric.csv"
+    pd.DataFrame(
+        {
+            "timestamp": [
+                "1704067200",
+                "1704067200000",
+                "20240102",
+                "inf",
+                "2024-01-03T00:00:00Z",
+            ],
+            "title": ["seconds", "milliseconds", "compact", "bad", "iso"],
+        }
+    ).to_csv(mixed_path, index=False)
+    mixed_news, _ = load_news_csv(mixed_path)
+    assert mixed_news["text"].tolist() == ["seconds", "milliseconds", "compact", "iso"]
+    assert mixed_news["published_at"].dt.year.eq(2024).all()
+
+    collision_path = tmp_path / "collision.csv"
+    pd.DataFrame(
+        {
+            "published_at": ["2024-01-01", "2024-01-02T00:00:00Z"],
+            "title": ["same headline", "same headline"],
+        }
+    ).to_csv(collision_path, index=False)
+    collision_news, _ = load_news_csv(collision_path)
+    assert len(collision_news) == 2
+
+
 def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:
     rng = np.random.default_rng(7)
     dates = pd.date_range("2022-01-01", periods=420, freq="D")

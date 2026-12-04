@@ -12,24 +12,20 @@ import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 import pandas as pd
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from trader.backtest.costs import BITSTAMP
 from trader.core.clock import Clock
 from trader.core.config import get_settings
 from trader.core.runtime_settings import load_runtime_overrides
 from trader.data import candles as candles_mod
-from trader.data.sources.base import ASSETS
 from trader.ledger import accounting
-from trader.ledger.models import Candle, Decision, Fill, Order, Plan
-from trader.plans import builder
+from trader.ledger.models import Fill, Order, Plan
 from trader.risk import engine as risk_engine
-from trader.risk.limits import Limits
 from trader.strategy import regime
 
 log = logging.getLogger(__name__)
@@ -41,7 +37,6 @@ ASSET = "BTC"
 # Placement floors: the paper adapter rejects orders under $10; Coinbase's
 # BTC-USD quote minimum is $1 (enforced again at placement time).
 MIN_ORDER_NOTIONAL = {"paper": Decimal("10"), "live": Decimal("1")}
-QUOTE_BPS = Decimal("0.001")  # 10 bps off the last close
 BOOSTER_WINDOW = timedelta(hours=24)
 TRAILING_WINDOW = timedelta(days=30)
 # Fills leaving the 30-day window within this lookahead are pre-rebuilt so
@@ -50,7 +45,6 @@ EXPIRY_LOOKAHEAD = timedelta(days=5)
 ADX_LOOKBACK_DAYS = 120
 # 15 days of 5m candles yield ~90 4h bars, covering Wilder ADX(14) warmup.
 ADX_4H_LOOKBACK_DAYS = 15
-_OPEN_PLAN_STATUSES = ("pending", "approved")
 _OPEN_ORDER_STATUSES = ("new", "open", "partially_filled")
 RECENT_FILLS_LIMIT = 25
 
@@ -64,10 +58,6 @@ _TIERS: tuple[tuple[Decimal, str, float, float], ...] = (
 
 def _q(x: Decimal) -> Decimal:
     return x.quantize(Q18, rounding=ROUND_HALF_UP)
-
-
-def _round_down(x: Decimal, step: Decimal) -> Decimal:
-    return (x / step).to_integral_value(rounding=ROUND_DOWN) * step
 
 
 def _tier(trailing_30d_volume_usd: Decimal) -> tuple[str, float, float]:
@@ -509,154 +499,3 @@ def ping_pong_allocation(
         max(Decimal("0"), accounting.cash(session, mode)),
     )
     return PingPongAllocation(btc_qty, btc_usd, reserved, total_budget)
-
-
-def _latest_closes(session: Session) -> dict[str, Decimal]:
-    """Newest stored close per configured symbol, for marking positions."""
-    prices: dict[str, Decimal] = {}
-    for symbol in get_settings().symbol_list:
-        close = session.scalar(
-            select(Candle.close)
-            .where(Candle.symbol == symbol)
-            .order_by(Candle.open_time.desc())
-            .limit(1)
-        )
-        if close is not None:
-            prices[symbol] = close
-    return prices
-
-
-def propose_ping_pong_plan(session: Session, clock: Clock, mode: str) -> Plan | None:
-    """Propose one maker-only BTC-USD order when the sleeve is active.
-
-    Returns ``None`` when the sleeve is not active, a ping_pong plan is
-    already open, no 5m close exists, the capped size rounds to zero, or
-    ``risk.check_plan`` vetoes the plan.
-    """
-    settings = get_settings()
-    overrides = load_runtime_overrides(session)
-    if settings.venue != "coinbase":
-        # The sleeve exists to reach a Coinbase fee tier; on any other
-        # venue its volume buys nothing.
-        return None
-    snapshot = compute_status(session, clock, mode)
-    if snapshot.status != "active":
-        return None
-    open_plan = session.scalar(
-        select(Plan.id).where(
-            Plan.sleeve == SLEEVE, Plan.status.in_(_OPEN_PLAN_STATUSES)
-        )
-    )
-    if open_plan is not None:
-        return None
-    last_close = session.scalar(
-        select(Candle.close)
-        .where(Candle.symbol == SYMBOL, Candle.interval == "5m")
-        .order_by(Candle.open_time.desc())
-        .limit(1)
-    )
-    if last_close is None:
-        return None
-
-    notional = min(
-        overrides.subsidy_order_notional_usd,
-        max(
-            snapshot.remaining_to_target_usd,
-            snapshot.target_volume_usd - snapshot.projected_30d_volume_usd,
-        ),
-        snapshot.daily_cap_usd - snapshot.today_booster_volume_usd,
-    )
-    if notional < MIN_ORDER_NOTIONAL[mode]:
-        return None
-    asset = ASSETS[SYMBOL]
-    inventory = _ping_pong_inventory(session, mode)
-    # The sleeve can only sell BTC the account still holds: an outside sale
-    # (a Flatten, a trend-sleeve exit) leaves stale ping_pong inventory.
-    holding = min(
-        inventory, accounting.positions(session, mode).get(ASSET, Decimal("0"))
-    )
-    side = "buy" if holding <= 0 else "sell"
-    maker_fee = Decimal(str(snapshot.maker_bps)) / Decimal("10000")
-    if side == "buy":
-        # Leave room for the fill's fee, like plans/builder.py: a buy sized
-        # at the whole cash balance would cost more than the cash on hand.
-        # Paper fills charge the BITSTAMP model regardless of the Coinbase
-        # tier the snapshot reports.
-        fee_rate = maker_fee if mode == "live" else Decimal(str(BITSTAMP.maker_fee))
-        notional = min(
-            notional,
-            accounting.cash(session, mode) / (Decimal("1") + fee_rate),
-        )
-        if notional < MIN_ORDER_NOTIONAL[mode]:
-            return None
-    if side == "buy":
-        price = _round_down(last_close * (1 - QUOTE_BPS), asset.tick)
-    else:
-        price = _round_down(last_close * (1 + QUOTE_BPS), asset.tick)
-    quantity = _round_down(notional / price, asset.lot) if price > 0 else Decimal(0)
-    if side == "sell":
-        quantity = min(quantity, holding)
-    if quantity <= 0:
-        return None
-    notional = _q(quantity * price)
-    if notional < MIN_ORDER_NOTIONAL[mode]:
-        return None
-
-    portfolio = accounting.portfolio_view(session, mode, _latest_closes(session))
-    equity = portfolio.equity_usd
-    current = portfolio.weights.get(SYMBOL, 0.0)
-    delta = float(notional / equity) if equity > 0 else 0.0
-    target_weight = max(0.0, current + delta if side == "buy" else current - delta)
-
-    est_fees = _q(notional * maker_fee * 2)
-    worst_case = _q(notional + est_fees) if side == "buy" else est_fees
-
-    now = clock.now()
-    plan = Plan(
-        sleeve=SLEEVE,
-        symbol=SYMBOL,
-        side=side,
-        status="pending",
-        reference_price=_q(last_close),
-        target_weight=_q(Decimal(str(target_weight))),
-        entry_orders=[
-            {
-                "side": side,
-                "type": "limit",
-                "price": str(price),
-                "quantity": str(quantity),
-                "maker_or_cancel": True,
-            }
-        ],
-        stop_price=None,
-        worst_case_loss=worst_case,
-        est_fees=est_fees,
-        rationale=(
-            f"I would like to {side} ${notional} of {SYMBOL} as a "
-            "maker-or-cancel ping-pong order to move the trailing 30-day "
-            f"volume toward the {overrides.subsidy_target_volume_usd} fee-tier "
-            "target."
-        ),
-        expires_at=now + builder.APPROVAL_EXPIRY,
-    )
-    verdict = risk_engine.check_plan(
-        plan, portfolio, Limits.load(session), risk_engine.state(session, clock)
-    )
-    if not verdict.ok:
-        log.info("ping-pong subsidy plan vetoed: %s", " ".join(verdict.reasons))
-        return None
-    decision = Decision(
-        cycle="intraday",
-        ran_at=now,
-        symbol=SYMBOL,
-        target_weight=plan.target_weight,
-        action="plan_proposed",
-        reason=f"Ping-pong subsidy proposes a {side} order. {plan.rationale}",
-        details={"sleeve": SLEEVE},
-    )
-    session.add(decision)
-    session.flush()
-    plan.decision_id = decision.id
-    session.add(plan)
-    session.flush()
-    return plan

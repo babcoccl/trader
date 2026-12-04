@@ -2,10 +2,12 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+import scripts.news_event_study as news_study
 from scripts.news_event_study import (
     _fixture_inputs,
     _load_cache,
@@ -216,6 +218,53 @@ def test_end_to_end_offline_lexicon_and_cache_roundtrip(tmp_path: Path) -> None:
         "FAIL_SKIP_PHASE6",
     )
     json.dumps(cached_result, allow_nan=False)
+
+
+def test_options_cycles_match_p42_regime_preset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dates = pd.date_range("2024-01-01", periods=20, freq="D")
+    closes = pd.DataFrame(
+        {"BTC-USD": np.linspace(100.0, 110.0, len(dates))}, index=dates
+    )
+    dvol = pd.DataFrame({"BTC-USD_dvol_close": 0.60}, index=dates)
+    captured: dict[str, object] = {}
+
+    def fake_entry_signal(
+        closes_arg: pd.DataFrame,
+        dvol_arg: pd.DataFrame,
+        **kwargs: object,
+    ) -> pd.Series:
+        captured["entry_kwargs"] = kwargs
+        return pd.Series(False, index=closes_arg.index, dtype=bool)
+
+    def fake_run_options(*args: object, **kwargs: object) -> SimpleNamespace:
+        captured["run_kwargs"] = kwargs
+        return SimpleNamespace(cycle_returns=pd.Series(dtype=float))
+
+    monkeypatch.setattr(
+        news_study.service,
+        "load_intraday",
+        lambda: {"BTC-USD": pd.DataFrame({"close": closes["BTC-USD"]}, index=dates)},
+    )
+    monkeypatch.setattr(
+        news_study.options_engine,
+        "us_session_close_prices",
+        lambda intraday, daily_close: daily_close.copy(),
+    )
+    monkeypatch.setattr(news_study.sleeves, "vol_vrp_entry_signal", fake_entry_signal)
+    monkeypatch.setattr(
+        news_study.options_engine, "run_defined_risk_options", fake_run_options
+    )
+
+    news_study._options_cycles(closes, dvol, dates[0], dates[-1])
+    entry_kwargs = captured["entry_kwargs"]
+    run_kwargs = captured["run_kwargs"]
+    assert isinstance(entry_kwargs, dict)
+    assert isinstance(run_kwargs, dict)
+    assert entry_kwargs["allowed_regimes"] == ("uptrend", "mixed")
+    assert run_kwargs["max_loss_pct"] == pytest.approx(0.05)
+    assert run_kwargs["collateral_apy"] == pytest.approx(0.04)
 
 
 def _crash_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:

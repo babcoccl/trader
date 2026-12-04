@@ -513,13 +513,17 @@ def _options_cycles(
     close = closes["BTC-USD"].astype(float)
     spot_us = options_engine.us_session_close_prices(intraday["BTC-USD"], close)
     dvol_close = dvol["BTC-USD_dvol_close"].astype(float)
-    entry_signal = sleeves.vol_vrp_entry_signal(closes, dvol)
+    entry_signal = sleeves.vol_vrp_entry_signal(
+        closes, dvol, allowed_regimes=("uptrend", "mixed")
+    )
     structure_series = sleeves.vol_vrp_regime_structure(closes)
     meta = options_engine.run_defined_risk_options(
         spot_us,
         dvol_close,
         entry_signal,
         structure_series=structure_series,
+        max_loss_pct=0.05,
+        collateral_apy=0.04,
         start=str(start.date()),
         end=str(end.date()),
     )

@@ -72,6 +72,22 @@ def test_timestamp_parser_blank_unix_values(tmp_path: Path) -> None:
     assert unix_news["published_at"].dt.year.eq(2024).all()
 
 
+def test_timestamp_parser_mixed_iso_precision(tmp_path: Path) -> None:
+    iso_path = tmp_path / "mixed_iso.csv"
+    pd.DataFrame(
+        {
+            "published_at": [
+                "2024-01-01T00:00:00Z",
+                "2024-01-02T00:00:00.123456Z",
+            ],
+            "title": ["a", "b"],
+        }
+    ).to_csv(iso_path, index=False)
+    iso_news, _ = load_news_csv(iso_path)
+    assert len(iso_news) == 2
+    assert iso_news.loc[1, "published_at"].microsecond == 123456
+
+
 def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:
     rng = np.random.default_rng(7)
     dates = pd.date_range("2022-01-01", periods=420, freq="D")

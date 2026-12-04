@@ -106,7 +106,7 @@ def _parse_timestamp_column(values: pd.Series) -> pd.Series:
             return pd.to_datetime(numeric, unit="ms", utc=True, errors="coerce")
         if not finite.empty and float(finite.max()) > 1e9:
             return pd.to_datetime(numeric, unit="s", utc=True, errors="coerce")
-    return pd.to_datetime(values, utc=True, errors="coerce")
+    return pd.to_datetime(values, utc=True, errors="coerce", format="mixed")
 
 
 def load_news_csv(

@@ -84,9 +84,9 @@ P6.0 (Phase 6 Gate 0: Leak-Free Residualized Historical News Event Study — scr
 - **Execution model:** Devin Lite.
 - **Branch:** `devin/p6.0-news-event-study-gate0`.
 - **Read budget (strict — do NOT read full `service.py` or `factors.py`):**
-  - `src/trader/backtest/stats.py`: lines 1–50 and BH-FDR helper (`bh_fdr_qvalues`).
-  - `src/trader/backtest/service.py`: lines 288–355 (`load_closes`, `load_vol_index`, `load_macro_events` signatures).
-  - `src/trader/backtest/sleeves.py`: search for `def trend_regime` (~25 lines) and `def vol_vrp_entry_signal` (~30 lines).
+  - `src/trader/backtest/stats.py`: lines 1–50 and lines 200–225 (`benjamini_hochberg_fdr`).
+  - `src/trader/backtest/service.py`: lines 44–76 (`FIXTURE`, `_load_fixture_ohlc`) and lines 288–355 (`load_vol_index`, `load_macro_events`).
+  - `src/trader/backtest/sleeves.py`: lines 20–40 (`rules_on`, `regime_anchor`) and lines 272–322 (`vol_vrp_entry_signal`, `vol_vrp_regime_structure`).
   - `src/trader/backtest/surface_factors.py`: lines 160–185 (`macro_event_flag`).
   - `src/trader/backtest/options_engine.py`: lines 228–275 (`run_defined_risk_options` signature and `trades` return structure).
 - **Files:**
@@ -147,7 +147,7 @@ P6.0 (Phase 6 Gate 0: Leak-Free Residualized Historical News Event Study — scr
          (strictly excluding ``t``), then returns ``(resid_series, r_squared)``.
          """
      ```
-     - Controls built strictly from day-`t` known state (BTC-USD from `service.load_closes()`, BTC DVOL from `service.load_vol_index()`, BTC trend regime from `sleeves.trend_regime()`, optional `macro_events.csv` via `surface_factors.macro_event_flag(..., pre_days=1, post_days=0)`):
+     - Controls built strictly from day-`t` known state (BTC-USD closes via `_, _, _, closes = service._load_fixture_ohlc(str(service.FIXTURE))`, BTC DVOL via `service.load_vol_index()`, BTC trend regime via `sleeves.rules_on(sleeves.regime_anchor(closes)).map(regime.trend)` where `regime` is imported from `trader.strategy`, optional `macro_events.csv` via `surface_factors.macro_event_flag(..., pre_days=1, post_days=0)`):
        - `r_1d = np.log(close / close.shift(1))`
        - `r_5d = np.log(close / close.shift(5))`
        - `r_20d = np.log(close / close.shift(20))`
@@ -164,7 +164,7 @@ P6.0 (Phase 6 Gate 0: Leak-Free Residualized Historical News Event Study — scr
        - `resid_vol_shock = +causal_residualize(news_vol_shock_z)`
   5. **Statistical Tests & Evaluation (`evaluate_news_study` — Pure NumPy, Zero `scipy`):**
      - Split dates: **IS = `< oos_start`** (default `oos_start = "2024-01-01"`), **OOS = `>= oos_start`**. All residual signals are shifted by **+1 day** (`sig = risk_resid.shift(1)`) before comparing to day-`D` forward outcomes!
-     - **Helper `spearman_ic_neff(x, y, horizon)`:** pure-NumPy rank correlation (`pd.Series.rank()`), `n_eff = n / max(1, horizon)`, `t_eff = ic * sqrt((n_eff - 2) / max(1e-12, 1 - ic**2))` (if `n_eff > 2`), two-sided normal `p = 2 * (1 - NormalDist().cdf(abs(t_eff)))`. Apply `stats.bh_fdr_qvalues` across all rows within each test family!
+     - **Helper `spearman_ic_neff(x, y, horizon)`:** pure-NumPy rank correlation (`pd.Series.rank()`), `n_eff = n / max(1, horizon)`, `t_eff = ic * sqrt((n_eff - 2) / max(1e-12, 1 - ic**2))` (if `n_eff > 2`), two-sided normal `p = 2 * (1 - NormalDist().cdf(abs(t_eff)))`. Apply `stats.benjamini_hochberg_fdr` across all rows within each test family!
      - **Helper `auroc_and_perm_p(scores, binary_labels, *, n_perms=2000, seed=42)`:** exact Mann-Whitney rank AUROC (`(sum_pos_ranks - n_pos*(n_pos+1)/2) / (n_pos * n_neg)`), plus seeded permutation `p_perm = (1 + count(perm_auroc >= obs_auroc)) / (1 + n_perms)`.
      - **Test A — Directional Forward Return (`h in (1, 3, 5, 10)`):** `fwd_ret_h = close.shift(-h) / close - 1.0`. Score all 4 `risk_resid` features in IS and OOS (`oos_ic`, `oos_t_eff`, `oos_p`, `oos_q`, `same_sign`).
      - **Test B — Forward Volatility Jump & Left-Tail Crash (`h in (5, 7)`):**

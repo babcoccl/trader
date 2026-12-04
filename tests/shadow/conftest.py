@@ -30,6 +30,7 @@ from trader.ledger.models import (
     ShadowState,
     ShadowTrade,
     Signal,
+    VolIndex,
 )
 
 TEST_URL = os.environ.get("TEST_DATABASE_URL")
@@ -55,6 +56,7 @@ ALL_TABLES = (
     ShadowTrade,
     ShadowMark,
     ShadowState,
+    VolIndex,
 )
 
 

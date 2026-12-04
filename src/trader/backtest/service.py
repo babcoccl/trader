@@ -370,7 +370,8 @@ def load_cme_cot(path: Path = CME_COT_CSV) -> pd.DataFrame | None:
     """Weekly CME BTC/ETH CFTC TFF positioning. None if absent."""
     if not path.exists():
         return None
-    return pd.read_csv(path, parse_dates=["report_date", "release_date"])
+    frame = pd.read_csv(path, parse_dates=["report_date", "release_date"])
+    return frame.sort_values("report_date").reset_index(drop=True)
 
 
 def _read_intraday_csv(csv_path: Path) -> dict[str, pd.DataFrame]:

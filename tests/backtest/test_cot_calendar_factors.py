@@ -162,6 +162,24 @@ def test_write_cme_cot_release_date_and_schema_without_network(
     assert written.loc[0, "ETH_asset_mgr_net"] == pytest.approx(100.0)
 
 
+def test_load_cme_cot_sorts_newest_first_input(tmp_path: Path) -> None:
+    path = tmp_path / "cme_cot_weekly.csv"
+    pd.DataFrame(
+        {
+            "report_date": ["2024-06-11", "2024-06-04"],
+            "release_date": ["2024-06-14", "2024-06-07"],
+            "BTC_asset_mgr_net": [100.0, 0.0],
+        }
+    ).to_csv(path, index=False)
+
+    loaded = service.load_cme_cot(path)
+
+    assert loaded is not None
+    assert loaded["report_date"].tolist() == list(
+        pd.to_datetime(["2024-06-04", "2024-06-11"])
+    )
+
+
 def test_factor_board_missing_cme_but_calendar_ok(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

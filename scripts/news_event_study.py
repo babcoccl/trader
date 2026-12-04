@@ -1016,13 +1016,34 @@ def _load_cache(path: Path) -> pd.DataFrame:
     )
 
 
-def _write_cache(path: Path, scored: pd.DataFrame) -> None:
+def _cache_metadata_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.meta.json")
+
+
+def _cache_is_date_only(path: Path, scored: pd.DataFrame) -> bool:
+    metadata_path = _cache_metadata_path(path)
+    if metadata_path.exists():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        return bool(metadata["is_date_only"])
+    cached_midnight = (
+        (scored["published_at"].dt.hour == 0)
+        & (scored["published_at"].dt.minute == 0)
+        & (scored["published_at"].dt.second == 0)
+    )
+    return bool(float(cached_midnight.mean()) >= 0.98)
+
+
+def _write_cache(path: Path, scored: pd.DataFrame, *, is_date_only: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     out = scored[["published_at", "sentiment", "prob_neg", "prob_pos"]].copy()
     out["published_at"] = pd.to_datetime(out["published_at"], utc=True).dt.strftime(
         "%Y-%m-%dT%H:%M:%S.%fZ"
     )
     out.to_csv(path, index=False)
+    _cache_metadata_path(path).write_text(
+        json.dumps({"is_date_only": bool(is_date_only)}) + "\n",
+        encoding="utf-8",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1056,12 +1077,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if can_use_cache:
         assert args.cache_csv is not None
         scored = _load_cache(args.cache_csv)
-        cached_midnight = (
-            (scored["published_at"].dt.hour == 0)
-            & (scored["published_at"].dt.minute == 0)
-            & (scored["published_at"].dt.second == 0)
-        )
-        is_date_only = bool(float(cached_midnight.mean()) >= 0.98)
+        is_date_only = _cache_is_date_only(args.cache_csv, scored)
     else:
         if args.scorer == "precomputed":
             raise ValueError("--scorer precomputed requires an existing --cache-csv")
@@ -1080,7 +1096,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             scores = score_headlines_lexicon(news["text"].tolist())
         scored = pd.concat([news.reset_index(drop=True), scores], axis=1)
         if args.cache_csv is not None:
-            _write_cache(args.cache_csv, scored)
+            _write_cache(args.cache_csv, scored, is_date_only=is_date_only)
 
     macro_events = None
     macro_path = args.macro_events_csv

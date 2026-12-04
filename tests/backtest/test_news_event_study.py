@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 import scripts.news_event_study as news_study
 from scripts.news_event_study import (
+    _cache_is_date_only,
     _fixture_inputs,
     _load_cache,
     _write_cache,
@@ -160,6 +161,14 @@ def test_timestamp_parser_mixed_units_compact_dates_inf_and_collision(
     ]
     assert outputs == [expected, expected]
 
+    scores = score_headlines_lexicon(mixed_news["text"].tolist())
+    scored = pd.concat([mixed_news.reset_index(drop=True), scores], axis=1)
+    cache_path = tmp_path / "mixed_cache.csv"
+    _write_cache(cache_path, scored, is_date_only=False)
+    cached = _load_cache(cache_path)
+    assert cached["published_at"].dt.hour.eq(0).all()
+    assert not _cache_is_date_only(cache_path, cached)
+
 
 def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:
     rng = np.random.default_rng(7)
@@ -268,7 +277,7 @@ def test_end_to_end_offline_lexicon_and_cache_roundtrip(tmp_path: Path) -> None:
     assert "## Final Gate 0 Verdict" in markdown
 
     cache_path = tmp_path / "cache.csv"
-    _write_cache(cache_path, scored)
+    _write_cache(cache_path, scored, is_date_only=is_date_only)
     cached = _load_cache(cache_path)
     cols = ["published_at", "sentiment", "prob_neg", "prob_pos"]
     pd.testing.assert_frame_equal(

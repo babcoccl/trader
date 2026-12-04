@@ -262,6 +262,14 @@ def _spot_strategy(session: Session, today: date) -> StrategyOut:
         reg = details.get("regime") or {}
         regime = reg.get("trend")
         rp = details.get("rules_positive")
+        if rp is None:
+            # Daily decisions store the individual rule values, not a
+            # precomputed count: count the positive ones.
+            rules = details.get("rules") or {}
+            if rules:
+                rp = sum(
+                    1 for v in rules.values() if isinstance(v, (int, float)) and v > 0
+                )
         rules_positive = int(rp) if rp is not None else None
     structure = (
         "trend" if regime == "uptrend" else ("dip" if regime == "mixed" else "cash")
@@ -557,8 +565,13 @@ def _portfolio(
         opt_eq = opt_map.get(day, opt_eq)
         s_eq = spot_eq if spot_eq is not None else spot_start
         o_eq = opt_eq if opt_eq is not None else opt_start
-        spot_scaled = Decimal("0.80") * base * (s_eq / spot_start)
-        opt_scaled = Decimal("0.20") * base * (o_eq / opt_start)
+        # A zero first close (empty account at series start) has no
+        # meaningful normalized return; treat it as flat rather than
+        # dividing by zero.
+        spot_ratio = s_eq / spot_start if spot_start else Decimal(1)
+        opt_ratio = o_eq / opt_start if opt_start else Decimal(1)
+        spot_scaled = Decimal("0.80") * base * spot_ratio
+        opt_scaled = Decimal("0.20") * base * opt_ratio
         combined = spot_scaled + opt_scaled
         last_spot_scaled = spot_scaled
         last_opt_scaled = opt_scaled

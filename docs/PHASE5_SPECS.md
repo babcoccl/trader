@@ -76,9 +76,9 @@ Phase 6 (`P4.7` in docs/PHASE4_SPECS.md §4 — Local LLM Crypto News-Event Shad
 
 | Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
 |---|---|---|---|---|---|
-| `P5.0` | `devin/p5.0-baseline-lock-and-macro-veto` | Devin Lite | ~170 LOC + tests | `main` | **Next** |
-| `P5.1` | `devin/p5.1-crypto-cot-and-tom-factors` | Devin Lite | ~185 LOC + tests | `P5.0` | Pending |
-| `P5.2` | `devin/p5.2-portfolio-cppi-ffc-audit` | Devin Lite | ~185 LOC + tests | `P5.0` | Pending |
+| `P5.0` | `devin/p5.0-baseline-lock-and-macro-veto` | Devin Lite | ~170 LOC + tests | `main` | Merged (#121 — macro veto KILLED) |
+| `P5.1` | `devin/p5.1-crypto-cot-and-tom-factors` | Devin Lite | ~185 LOC + tests | `P5.0` | Merged (#122 — 0/6 FDR, KILLED) |
+| `P5.2` | `devin/p5.2-portfolio-cppi-ffc-audit` | Devin Lite | ~185 LOC + tests | `P5.0` | Merged (#123 — monthly rebal + audit) |
 
 *(After `P5.0` merges, `P5.1` and `P5.2` touch disjoint modules — except minor CLI flags in `__main__.py` — and can run sequentially `P5.0 → P5.1 → P5.2` or with a trivial rebase on `__main__.py`.)*
 

@@ -136,17 +136,29 @@ def test_timestamp_parser_mixed_units_compact_dates_inf_and_collision(
     ).to_csv(mixed_path, index=False)
     mixed_news, _ = load_news_csv(mixed_path)
     assert mixed_news["text"].tolist() == ["seconds", "milliseconds", "compact", "iso"]
-    assert mixed_news["published_at"].dt.year.eq(2024).all()
+    compact_time = mixed_news.loc[
+        mixed_news["text"].eq("compact"), "published_at"
+    ].iloc[0]
+    assert compact_time == pd.Timestamp("2024-01-03T00:00:00Z")
 
     collision_path = tmp_path / "collision.csv"
-    pd.DataFrame(
-        {
-            "published_at": ["2024-01-01", "2024-01-02T00:00:00Z"],
-            "title": ["same headline", "same headline"],
-        }
-    ).to_csv(collision_path, index=False)
-    collision_news, _ = load_news_csv(collision_path)
-    assert len(collision_news) == 2
+    rows_forward = [
+        ("2024-01-01", "same headline"),
+        ("2024-01-01T00:00:00Z", "same headline"),
+    ]
+    rows_reverse = list(reversed(rows_forward))
+    outputs = []
+    for rows in (rows_forward, rows_reverse):
+        pd.DataFrame(rows, columns=["published_at", "title"]).to_csv(
+            collision_path, index=False
+        )
+        collision_news, _ = load_news_csv(collision_path)
+        outputs.append(collision_news["published_at"].tolist())
+    expected = [
+        pd.Timestamp("2024-01-01T00:00:00Z"),
+        pd.Timestamp("2024-01-02T00:00:00Z"),
+    ]
+    assert outputs == [expected, expected]
 
 
 def test_causal_residualization_zero_lookahead_and_orthogonalization() -> None:

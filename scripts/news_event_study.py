@@ -173,8 +173,21 @@ def load_news_csv(
 
     parsed_times = _parse_timestamp_column(raw[time_col])
     raw_time_text = raw[time_col].astype(str).str.strip()
-    bare_date = raw_time_text.str.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}")
-    timed_text = raw_time_text.str.contains(r"[:T ]", regex=True)
+    numeric_time = pd.to_numeric(raw_time_text, errors="coerce")
+    numeric_time_float = numeric_time.astype(float)
+    compact_numeric_date = (
+        numeric_time.notna()
+        & pd.Series(np.isfinite(numeric_time), index=raw_time_text.index)
+        & np.isclose(numeric_time_float % 1.0, 0.0)
+        & numeric_time_float.between(19000101.0, 21001231.0)
+    )
+    bare_text_date = raw_time_text.str.fullmatch(
+        r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})"
+    )
+    bare_date = bare_text_date | compact_numeric_date
+    timed_text = raw_time_text.str.contains(r"[:T ]", regex=True) | (
+        numeric_time.notna() & ~compact_numeric_date
+    )
     shift_bare_dates = bool(bare_date.any()) and bool(timed_text.any())
     out = pd.DataFrame(
         {
@@ -184,7 +197,10 @@ def load_news_csv(
         }
     )
     out = out[out["published_at"].notna() & (out["text"] != "")]
-    out = out.drop_duplicates(subset=["published_at", "text"])
+    dedupe_keys = ["published_at", "text"]
+    if shift_bare_dates:
+        dedupe_keys.append("_shift_bare_date")
+    out = out.drop_duplicates(subset=dedupe_keys)
     if shift_bare_dates:
         bare_rows = out["_shift_bare_date"].astype(bool)
         out.loc[bare_rows, "published_at"] = out.loc[

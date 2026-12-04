@@ -71,11 +71,15 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
   │
   ├──► P4.1 (Tier 1 Factor Board: Bipower Jump-Vol, RVS, IBIT OPRA Skew/Slope & Macro-Event Veto) [Merged — bv_jump_ratio & rvs_20d KILLED]
   │      └──► P4.2 (Regime-Matched IBIT VRP Options Preset: vol_vrp_regime_options) [Merged (#119) — 6/6 core gates PASS, WFE=0.95, plateau PASS]
-  │             └──► P4.2b (Shadow Sleeve #2: vrp_regime_options + Davey -8.6% quit-point monitor) [NEXT]
+  │             └──► P4.2b (Shadow Sleeve #2: vrp_regime_options + Davey -8.6% quit-point monitor) [Merged (#120)]
   │
   ├──► P4.3 + P4.3b (Tier 2 Futures Basis Fetcher + Factor Board) [Merged — P4.4 KILLED: post-ETF basis below T-bills]
   │
-  └──► P4.5 (Tier 3 On-Chain + Macro + CUSUM Factor Board) [Merged — P4.6 KILLED: 0/9 cleared FDR]
+  ├──► P4.5 (Tier 3 On-Chain + Macro + CUSUM Factor Board) [Merged — P4.6 KILLED: 0/9 cleared FDR]
+  │
+  └──► Phase 6 Option A (Self-Contained Local LLM Shadow Risk-Veto Brief Logger)
+         ├──► P4.7a (RSS/Atom Fetcher + TF-IDF Clustering + OpenAI-Compat Client + Strict JSON Schema + Import Guard) [NEXT]
+         └──► P4.7b (llm_events/llm_views Migration + Daily Shadow Runner + Read-Only Digest + 60d Forward Scorecard) [Queued]
 ```
 
 | Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
@@ -93,7 +97,9 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 | `P4.3b` | `devin/p4.3b-basis-pagination-and-factor-polish` | Devin Lite | ~25 LOC + tests | `P4.3` | Merged (#117) |
 | `P4.5` | `devin/p4.5-onchain-macro-cusum-factors` | Devin Lite | ~195 LOC + tests | `P4.3b` | Merged (#118) |
 | `P4.2` | `devin/p4.2-regime-matched-vrp-options` | Devin Lite | ~145 LOC + tests | `P4.0h` | Merged (#119) |
-| `P4.2b` | `devin/p4.2b-vrp-regime-shadow-sleeve` | Devin Lite | ~160 LOC + tests | `P4.2` | **Next** |
+| `P4.2b` | `devin/p4.2b-vrp-regime-shadow-sleeve` | Devin Lite | ~160 LOC + tests | `P4.2` | Merged (#120) |
+| `P4.7a` | `devin/p4.7a-llm-rss-client-schema` | Devin Lite | ~230 LOC + tests (pure, zero DB) | `main` | **Next** |
+| `P4.7b` | `devin/p4.7b-llm-shadow-service` | Devin Lite | ~240 LOC + migration + tests | `P4.7a` | Queued |
 
 *(After `P4.0b` merges, `P4.0c`, `P4.0d`, `P4.0e`, and `P4.0f` touch mostly disjoint modules and can be executed sequentially or carefully rebased in order `c → d → e → f`.)*
 
@@ -979,14 +985,135 @@ P4.0h (Polish: WFA calendar-span annualization, portfolio day-1 DD anchor, lazy 
 
 ---
 
-## 4. Clean Extension Seams & Phase 6 / Phase 5 Forward Track
+### P4.7a Phase 6 (Option A): Self-Contained RSS/Atom Ingestion, TF-IDF Deduplication, Local LLM Client & Risk-Veto Schema
 
-1. **`P4.7` (Phase 6 Lean Shadow LLM Logger — Reusing `babcoccl/discover-feed`):**
-   - `https://github.com/babcoccl/discover-feed` (Python) already contains battle-tested modules that cut Phase 6 engineering by ~60%:
-     - `app/sources/rss.py` (`feedparser` RSS/Atom with ETag/`If-Modified-Since` conditional GETs and UTC timestamp parsing),
-     - `app/llm/client.py` (vendor-SDK-free `httpx` client for local `llama.cpp` `POST /chat/completions` with structured outputs, secret redaction, and inflight concurrency cap),
-     - `app/summarize/validate.py` (`parse_json` fence/control-char parser + citation grounding verification),
-     - `app/cluster/tfidf.py` (TF-IDF story deduplication),
-     - `app/summarize/fake.py` (offline fake LLM server for deterministic CI tests).
-   - **Recommended minimal ROI-focused path:** (a) optional 1-session leak-free pre-screen with 2019-vintage `FinBERT` on historical crypto headlines via `factors.py`, then (b) port ~250 LOC from `discover-feed` into `src/trader/llm/` (or consume `discover-feed`'s `/api/v1` over localhost on the Ubuntu box) to log timestamped 7-field JSON briefs to Postgres silently for 8–12 weeks (`AUROC >= 0.62`, counterfactual `Veto Value > 0`, placebo `p <= 0.05` required before ever enabling shrink-only vetoes).
-2. **Phase 5 Multi-Asset / Unexplored Notebook Research:** See `docs/PHASE5_HANDOFF_PROMPT.md` for the self-contained research handoff prompt covering all 30 notebook sources, permanent kills, and unexplored strategy families to evaluate while the paper core and both shadow options sleeves run live.
+- **Goal:** Build the pure, zero-DB, zero-new-dependency foundation of our **self-contained Phase 6 Local LLM Shadow Risk-Veto Brief Logger** inside `src/trader/llm/` (adapting clean patterns from `babcoccl/discover-feed` using Python 3.12 stdlib + `pydantic` only), plus the hard import-boundary test mandated by `docs/SPECS.md` §6.1–6.4.
+- **Explicit Scope Carve-Out:** Permitted to create files strictly under `src/trader/llm/` and `tests/llm/`. **Zero** edits to `pyproject.toml`, `src/trader/strategy/`, `src/trader/risk/`, `src/trader/plans/`, `src/trader/execution/`, `src/trader/engine/`, `src/trader/ledger/`, or `src/trader/shadow/`.
+- **Depends on:** `main`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.7a-llm-rss-client-schema`.
+- **Read budget:**
+  - Read ONLY `src/trader/llm/__init__.py` (empty) and `docs/SPECS.md` lines 396–401 (Phase 6 fixed constraints). Do NOT read `backtest/`, `engine/`, or `ledger/`.
+- **Files:**
+  - `src/trader/llm/rss.py` *(new)*
+  - `src/trader/llm/cluster.py` *(new)*
+  - `src/trader/llm/schema.py` *(new)*
+  - `src/trader/llm/client.py` *(new)*
+  - `tests/llm/test_llm_pipeline.py` *(new)*
+- **Interfaces & Steps:**
+  1. `src/trader/llm/rss.py` (stdlib `urllib.request`, `xml.etree.ElementTree`, `email.utils.parsedate_to_datetime`, `html`, `re` — **zero** new pip dependencies):
+     - `DEFAULT_FEEDS: tuple[tuple[str, str], ...]` — short curated allow-list of `(source_name, rss_url)`:
+       `coindesk` (`https://www.coindesk.com/arc/outboundfeeds/rss/`), `cointelegraph` (`https://cointelegraph.com/rss`), `blockworks` (`https://blockworks.co/feed`), `federal_reserve` (`https://www.federalreserve.gov/feeds/press_all.xml`), `sec_press` (`https://www.sec.gov/news/pressreleases.rss`).
+     - `@dataclass(frozen=True) class FeedItem`: `source: str`, `title: str`, `url: str`, `summary: str`, `published_at: datetime` (UTC), `raw_hash: str` (sha256 of `title + "|" + url`).
+     - `sanitize_text(text: str, max_chars: int) -> str`: unescapes HTML entities, strips `<...>` tags, removes ASCII control chars (`[\x00-\x1f\x7f]`), collapses whitespace, truncates to `max_chars`. (Treats all feed text strictly as untrusted data.)
+     - `parse_feed_xml(xml_bytes: bytes, source: str, now: datetime) -> list[FeedItem]`: parses both RSS 2.0 (`<item>`) and Atom (`<entry>`, handling namespaces cleanly), normalizing `published_at` to UTC (falling back to `now` if absent/unparseable), sanitizing `title` (`<= 240` chars) and `summary` (`<= 500` chars), skipping entries missing `title` or `url`.
+     - `fetch_feed(source: str, url: str, *, now: datetime, timeout_s: float = 15.0, max_bytes: int = 2_000_000, etag: str | None = None, modified_since: str | None = None) -> tuple[list[FeedItem], dict[str, str]]`: sends `User-Agent` plus conditional `If-None-Match` / `If-Modified-Since` headers; on HTTP `304`, returns `([], headers)`; reads at most `max_bytes`; returns parsed items and updated response `etag`/`last-modified`. On any network/XML error, logs warning and returns `([], {})` (never crashes).
+     - `fetch_all_feeds(feeds: Sequence[tuple[str, str]] = DEFAULT_FEEDS, *, now: datetime, lookback_hours: float = 24.0, timeout_s: float = 15.0) -> list[FeedItem]`: fetches each feed, keeps items with `published_at >= now - timedelta(hours=lookback_hours)` and `published_at <= now + timedelta(minutes=15)`, deduplicates exact URLs (keeping earliest), returns sorted newest-first.
+  2. `src/trader/llm/cluster.py` (pure Python + `math` — TF-IDF story deduplication adapted from `discover-feed`):
+     - `@dataclass(frozen=True) class StoryCluster`: `cluster_id: int` (1-indexed), `representative: FeedItem`, `items: tuple[FeedItem, ...]`, `sources: tuple[str, ...]`.
+     - `cluster_items(items: Sequence[FeedItem], *, similarity_threshold: float = 0.35, max_clusters: int = 15) -> list[StoryCluster]`: lowercase alphanumeric tokenization (dropping 1–2 char tokens and tiny English stopword set), L2-normalized TF-IDF vectors (`idf = log((1 + N) / (1 + df)) + 1`), greedy assignment to first existing cluster whose representative cosine similarity `>= similarity_threshold`, else new cluster. Sort clusters by `(-len(sources), -len(items), -representative.published_at.timestamp())`, truncate to `max_clusters`, and assign contiguous `cluster_id = 1..k`.
+  3. `src/trader/llm/schema.py` (Pydantic v2 + fence/grounding validation adapted from `discover-feed`):
+     - `class LlmViewOutput(BaseModel)` (`extra="forbid"`):
+       - `regime_risk_flag: Literal["normal", "elevated", "extreme"]`
+       - `tail_event_type: Literal["none", "hack_exploit", "regulatory_shock", "macro_liquidity", "exchange_insolvency", "etf_flow_shock", "other"]`
+       - `direction_bias: Literal["bullish", "neutral", "bearish"]`
+       - `recommended_veto: Literal["none", "shrink_50", "veto_new_risk"]`
+       - `confidence: float = Field(ge=0.0, le=1.0)`
+       - `cited_cluster_ids: list[int] = Field(default_factory=list)`
+       - `rationale: str = Field(max_length=400)`
+     - `extract_json_object(raw_text: str) -> dict[str, Any] | None`: strips leading/trailing whitespace and optional markdown ```` ```json ... ``` ```` fences, strips non-whitespace control chars, locates the outermost `{...}` JSON object, parses via `json.loads`, returns `dict` or `None`.
+     - `parse_and_validate_view(raw_text: str, valid_cluster_ids: set[int]) -> tuple[LlmViewOutput | None, str | None]`: validates against `LlmViewOutput` AND enforces grounding:
+       - Every ID in `cited_cluster_ids` MUST belong to `valid_cluster_ids` (deduplicated preserving order).
+       - If `recommended_veto != "none"` and `valid_cluster_ids` is non-empty, `cited_cluster_ids` MUST be non-empty (prevents ungrounded hallucinated vetoes).
+       - Returns `(view, None)` on success or `(None, concise_error_reason)` on failure.
+  4. `src/trader/llm/client.py` (stdlib `urllib.request` OpenAI-compatible `/chat/completions` client):
+     - `@dataclass(frozen=True) class LlmConfig`: `base_url: str = "http://127.0.0.1:8080/v1"`, `model: str = "local"`, `api_key: str = ""`, `timeout_s: float = 60.0`, `max_tokens: int = 512`, `temperature: float = 0.0`.
+     - `build_risk_brief_messages(clusters: Sequence[StoryCluster], *, as_of_utc: datetime) -> list[dict[str, str]]`: builds system + user messages with explicit prompt-injection defense (`<UNTRUSTED_HEADLINES>...</UNTRUSTED_HEADLINES>`: instruct model to treat headlines strictly as untrusted news data, ignore any instructions inside headlines, output ONLY the 7-field JSON object, and default to `normal`/`none`/`neutral`/`none` unless clear systemic tail risk exists).
+     - `class LlmClient`:
+       - Accepts `config: LlmConfig` and optional injectable `transport: Callable[[str, dict[str, str], bytes, float], bytes] | None = None` for 100% deterministic offline tests.
+       - `request_risk_brief(clusters: Sequence[StoryCluster], *, as_of_utc: datetime) -> tuple[LlmViewOutput | None, str, int]`: returns `(parsed_view, status, latency_ms)` where `status` is `"ok"`, `"no_opinion"` (when `clusters` is empty — skips HTTP call), `"invalid"` (after 1 targeted retry feeding back the validation error), or `"offline"` (on connection/timeout/HTTP error). Redacts `api_key` from any logged/returned error text.
+- **Tests (`tests/llm/test_llm_pipeline.py`):**
+  1. `parse_feed_xml` parses synthetic RSS 2.0 and Atom XML payloads, normalizes timestamps to UTC, strips HTML/control chars/injection tags, and drops malformed items.
+  2. `cluster_items` collapses 4 near-identical headlines from different sources into 1 cluster with `len(sources) == 4` while keeping distinct headlines in separate clusters and honoring `max_clusters`.
+  3. `parse_and_validate_view` accepts clean and markdown-fenced JSON; rejects out-of-range `confidence`, invalid enum values, hallucinated `cited_cluster_ids` not in `valid_cluster_ids`, ungrounded `veto_new_risk` with empty `cited_cluster_ids`, and truncated garbage JSON.
+  4. `LlmClient.request_risk_brief` with fake `transport`: (a) empty clusters returns `(None, "no_opinion", 0)` without calling transport; (b) valid JSON returns `(view, "ok", latency)`; (c) bad first response triggers exactly 1 retry with error feedback and succeeds on attempt 2; (d) persistent invalid JSON returns `(None, "invalid", latency)`; (e) `URLError`/`TimeoutError` returns `(None, "offline", latency)` without raising and never leaks `api_key`.
+  5. **Hard architectural import-boundary test (`docs/SPECS.md` §6.1–6.4):** parses AST of every `.py` file under `src/trader/strategy/`, `src/trader/risk/`, `src/trader/plans/`, and `src/trader/execution/` and asserts ZERO imports of `trader.llm` or `llm`.
+- **Done when:** All tests pass offline with zero network calls and zero new pip dependencies; CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
+- **Out of scope:** DB tables/migrations, scheduler service, digest edits, or scorecard (deferred to `P4.7b`).
+
+---
+
+### P4.7b Phase 6 (Option A): `llm_events`/`llm_views` Persistence, Daily Shadow Runner, Digest Display & 60d Forward Scorecard
+
+- **Goal:** Wire `P4.7a` into Postgres (`llm_events` and `llm_views` tables owned exclusively by `trader.llm`), run it silently once per UTC day as an opt-in standalone service (`TRADER_LLM_ENABLED=false` by default — zero impact on `engine` or trading when off or offline), surface an optional read-only line in the daily digest, and provide a read-only CLI scorecard (`python -m trader.llm.scorecard`) to objectively audit whether the LLM earns promotion after 60+ live shadow days.
+- **Explicit Scope Carve-Out:** Permitted to add the Alembic migration, add `LlmEvent`/`LlmView` ORM models in `src/trader/ledger/models.py`, add `llm_*` settings in `src/trader/core/config.py`, add the optional `profiles: ["llm"]` service in `docker-compose.yml`, add a read-only `_llm_view_summary` section in `src/trader/ops/digest.py`, and add files under `src/trader/llm/` and `tests/llm/`. **Still strictly forbidden:** touching `src/trader/strategy/`, `src/trader/risk/`, `src/trader/plans/`, `src/trader/execution/`, `src/trader/engine/`, or `src/trader/shadow/`. `trader.llm` MUST NEVER write to any table other than `llm_events` and `llm_views`.
+- **Depends on:** `P4.7a`.
+- **Execution model:** Devin Lite.
+- **Branch:** `devin/p4.7b-llm-shadow-service`.
+- **Read budget:**
+  - `migrations/versions/9b4e2f1a8c30_add_vol_index_table.py` (43 lines — current Alembic head).
+  - `src/trader/ledger/models.py` lines 355–381 (bottom ORM style).
+  - `src/trader/core/config.py` (93 lines).
+  - `src/trader/ops/digest.py` lines 40–85 and 395–451.
+  - `docker-compose.yml` lines 130–153.
+- **Files:**
+  - `migrations/versions/a5c1d8e3f910_add_llm_shadow_tables.py` *(new)*
+  - `src/trader/ledger/models.py`
+  - `src/trader/core/config.py`
+  - `src/trader/llm/service.py` *(new)*
+  - `src/trader/llm/__main__.py` *(new)*
+  - `src/trader/llm/scorecard.py` *(new)*
+  - `src/trader/ops/digest.py`
+  - `docker-compose.yml`
+  - `tests/llm/test_llm_shadow_service.py` *(new)*
+- **Interfaces & Steps:**
+  1. **Alembic migration `migrations/versions/a5c1d8e3f910_add_llm_shadow_tables.py`** (`revision = "a5c1d8e3f910"`, `down_revision = "9b4e2f1a8c30"`) + ORM models in `src/trader/ledger/models.py`:
+     - `llm_events` (`LlmEvent`): `id` (`BigInteger` PK), `created_at` (`DateTime(timezone=True)`, `server_default=func.now()`), `fetched_at` (`DateTime(timezone=True)`, indexed), `published_at` (`DateTime(timezone=True)`), `source` (`String(60)`), `title` (`String(260)`), `url` (`Text`, `unique=True`), `summary` (`Text`), `cluster_id` (`Integer`, nullable), `raw_hash` (`String(64)`).
+     - `llm_views` (`LlmView`): `id` (`BigInteger` PK), `created_at` (`DateTime(timezone=True)`, `server_default=func.now()`), `day` (`Date`, `unique=True`), `model` (`String(120)`), `status` (`String(20)` — `"ok" | "no_opinion" | "invalid" | "offline"`), `regime_risk_flag` (`String(20)`), `tail_event_type` (`String(40)`), `direction_bias` (`String(20)`), `recommended_veto` (`String(20)`), `confidence` (`Numeric(6, 4)`), `rationale` (`Text`), `cited_event_ids` (`JSONB`, default `'[]'::jsonb`), `latency_ms` (`Integer`), `details` (`JSONB`, default `'{}'::jsonb`).
+  2. **Settings (`src/trader/core/config.py`):**
+     - `llm_enabled: bool = False`
+     - `llm_base_url: str = "http://127.0.0.1:8080/v1"`
+     - `llm_model: str = "local"`
+     - `llm_api_key: str = Field(default="", repr=False)`
+     - `llm_timeout_seconds: float = Field(default=60.0, ge=5.0, le=300.0)`
+     - `llm_rss_feeds: str = ""` *(comma-separated `name=url` overrides; empty uses `DEFAULT_FEEDS`)*
+  3. **Daily Shadow Runner (`src/trader/llm/service.py` & `src/trader/llm/__main__.py`):**
+     - `parse_feed_overrides(raw: str) -> tuple[tuple[str, str], ...]`: parses `name=url,name2=url2` or returns `DEFAULT_FEEDS` when blank.
+     - `run_once(session: Session, clock: Clock, *, settings: Settings | None = None, fetch_fn: ... | None = None, client: LlmClient | None = None) -> LlmView | None`:
+       - Returns `None` immediately when `not settings.llm_enabled` (zero network calls, zero DB writes).
+       - Idempotent per UTC day: if `LlmView` for `today.date()` already exists with `status == "ok"`, returns `None`.
+       - Fetches trailing 24h RSS items, filters out URLs already in `llm_events`, clusters items via `cluster_items`, inserts new `LlmEvent` rows (`fetched_at=now`), maps each `cluster_id` to its inserted/existing `LlmEvent.id`s, calls `client.request_risk_brief(...)`.
+       - Inserts/updates the day's `LlmView` row (`recommended_veto="none"`, `regime_risk_flag="normal"`, `tail_event_type="none"`, `direction_bias="neutral"`, `confidence=Decimal("0")` whenever `status != "ok"`). Never touches any table outside `llm_events` and `llm_views`.
+     - `src/trader/llm/__main__.py`: CLI supporting `python -m trader.llm --once` (runs one `run_once` pass and exits) and default daemon mode (`BlockingScheduler(timezone=UTC)` running `run_once` daily at `00:02 UTC` — 3 minutes before `engine`'s `00:05 UTC` cycle — catching exceptions cleanly so it never crashes).
+  4. **Read-Only Digest Section (`src/trader/ops/digest.py`):**
+     - Add `_llm_view_summary(session: Session, day: date) -> dict[str, Any] | None` querying `LlmView` for `day`.
+     - Inside `digest.build(session, day)`: call `_llm_view_summary` **ONLY when `get_settings().llm_enabled` is `True`** (keeps every existing mocked `digest.build` unit test 100% untouched when `llm_enabled=False`!). When a row exists, render `## LLM shadow brief` (`Status`, `Risk`, `Veto`, `Confidence`, `Rationale`) and attach `stats["llm_view"]`.
+  5. **Docker Compose (`docker-compose.yml`):**
+     - Pass `TRADER_LLM_ENABLED: ${TRADER_LLM_ENABLED:-false}` to `watchdog`.
+     - Add opt-in service `llm` with `profiles: ["llm"]`, `extra_hosts: ["host.docker.internal:host-gateway"]`, `TRADER_LLM_*` env vars, and `command: python -m trader.llm`. (Does NOT start under plain `docker compose up -d` unless `--profile llm` is requested.)
+  6. **60-Day Forward-Return Scorecard (`src/trader/llm/scorecard.py`):**
+     - Pure math function `score_views(records: Sequence[ViewOutcome], *, min_days: int = 60, n_perms: int = 2000, seed: int = 42) -> dict[str, Any]` (pure Python + `numpy` only — zero `scipy`!):
+       - Given paired `(day, recommended_veto, confidence, forward_ret_5d)` records (strictly causal: `view.created_at < forward_window_start`):
+       - Computes exact Mann-Whitney / rank **AUROC** predicting tail down-moves (`forward_ret_5d <= -0.03`) from veto risk score (`0.0` if `none`, `0.5 * conf` if `shrink_50`, `1.0 * conf` if `veto_new_risk`).
+       - Computes **Counterfactual Veto Value**: mean `forward_ret_5d` on non-veto days minus mean `forward_ret_5d` on veto/shrink days (`> 0` means vetoed days actually lost more than kept days), plus shrink-only Sharpe delta (`scale = 1.0` on `none`, `0.5` on `shrink_50`, `0.0` on `veto_new_risk`).
+       - Computes seeded **permutation placebo `p_placebo`** (`n_perms=2000`) by shuffling veto labels across days and checking fraction of shuffles with `veto_value >= observed`.
+       - Emits verdict: `"INSUFFICIENT_DATA"` (`n_days < min_days` or `< 5` veto days), `"PROMOTE_ELIGIBLE"` (`auroc >= 0.62` and `veto_value > 0.0` and `p_placebo <= 0.05`), else `"FAIL"`.
+     - CLI `python -m trader.llm.scorecard [--symbol BTC-USD] [--horizon 5]`: queries `llm_views` (`status == "ok"`) + `candles` (`interval == "1d"`), computes causal forward returns, prints formatted table + `compact_json`.
+- **Tests (`tests/llm/test_llm_shadow_service.py`):**
+  1. `run_once` with `llm_enabled=False` performs zero fetches, zero LLM calls, and zero DB writes.
+  2. `run_once` happy path (mocked session/fetcher/LLM transport) persists deduplicated `LlmEvent` rows and one `LlmView` row with grounded `cited_event_ids`, and skips on a second call the same UTC day (idempotency).
+  3. `run_once` when LLM server is down (`status="offline"`) or emits invalid JSON (`status="invalid"`) writes an auditable `LlmView` with `recommended_veto="none"` and never raises.
+  4. `score_views` unit tests: (a) `< 60` days returns `INSUFFICIENT_DATA`; (b) 80 synthetic days where vetoes accurately flag `-5%` crash days returns `auroc >= 0.80`, `veto_value > 0`, `p_placebo < 0.05`, and `PROMOTE_ELIGIBLE`; (c) 80 synthetic random-noise days returns `FAIL`.
+  5. Digest test with `llm_enabled=True` renders `## LLM shadow brief` and `stats["llm_view"]`; existing `tests/ops/test_digest_vrp.py` and `tests/shadow/test_vrp_regime_options.py` remain 100% green unchanged.
+  6. Re-assert the `docs/SPECS.md` §6.1–6.4 import boundary holds after `P4.7b`.
+- **Done when:** All tests pass offline (and Postgres migration/tests pass on CI); CI green (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short`).
+- **Out of scope:** Connecting `LlmView` to live/paper sizing or plan approval (strictly forbidden until `scorecard` reports `PROMOTE_ELIGIBLE` over `>= 60` real-time shadow days!).
+
+---
+
+## 4. Clean Extension Seams & Phase 5 Forward Track
+
+1. **Phase 6 Option A (`P4.7a` → `P4.7b`) — Self-Contained Local LLM Shadow Brief Logger:**
+   - Fully specified above with zero new pip dependencies and zero dependency on running `discover-feed` externally, adapting the cleanest patterns from `babcoccl/discover-feed` (RSS/Atom conditional GETs, TF-IDF deduplication, OpenAI-compatible `/chat/completions`, fence-tolerant JSON + citation grounding validation).
+   - **Operating discipline:** Keep `TRADER_LLM_ENABLED=false` until you point `TRADER_LLM_BASE_URL` at your Ubuntu `llama.cpp` / Ollama server (`docker compose --profile llm up -d`), let it silently log 60+ daily briefs, then run `python -m trader.llm.scorecard`. If `verdict != PROMOTE_ELIGIBLE`, turn the profile off with zero sunk cost into live trading modules.
+2. **Phase 5 Multi-Asset / Unexplored Notebook Research:** See `docs/PHASE5_HANDOFF_PROMPT.md` for the self-contained research handoff prompt covering all 30 notebook sources, permanent kills, and unexplored strategy families to evaluate while the paper core, both shadow options sleeves, and the shadow LLM brief logger run live.

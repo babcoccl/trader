@@ -67,9 +67,9 @@ P6.0 (Phase 6 Gate 0: Leak-Free Residualized Historical News Event Study — scr
 
 | Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
 |---|---|---|---|---|---|
-| `P6.0` | `devin/p6.0-news-event-study-gate0` | Devin Lite | ~260 LOC script + ~180 LOC tests | `main` (`P5.0`) | **Next** |
-| `P4.7a` | `devin/p4.7a-llm-rss-client-schema` | Devin Lite | See `docs/PHASE4_SPECS.md` | `P6.0` PASS | Conditional |
-| `P4.7b` | `devin/p4.7b-llm-shadow-service` | Devin Lite | See `docs/PHASE4_SPECS.md` | `P4.7a` | Conditional |
+| `P6.0` | `devin/p6.0-news-event-study-gate0` | Devin Lite | ~260 LOC script + ~180 LOC tests | `main` (`P5.0`) | Merged — **`FAIL_SKIP_PHASE6`** (229k headlines) |
+| `P4.7a` | `devin/p4.7a-llm-rss-client-schema` | Devin Lite | See `docs/PHASE4_SPECS.md` | `P6.0` PASS | **Cancelled** (`P6.0` Gate 0 FAIL) |
+| `P4.7b` | `devin/p4.7b-llm-shadow-service` | Devin Lite | See `docs/PHASE4_SPECS.md` | `P4.7a` | **Cancelled** (`P6.0` Gate 0 FAIL) |
 
 ---
 

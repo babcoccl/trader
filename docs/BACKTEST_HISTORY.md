@@ -101,6 +101,15 @@ Locked all three deployed/shadow champions (`regime_composite`, `vol_vrp_condor`
   - **Cole 3-Point Audit:** `overlap = 49%`, **`directional_align = 51%`** (pure coin-flip directional independence), `active pnl_corr = +0.19` (`WATCH` solely on active-day overlap, zero redundancy).
   - **CPPI (`max_dd_floor = 0.25`):** Cuts MaxDD `-26.2% → -17.1%` (`floor_breached = False`, `avg_exposure = 0.68`) at modest Sharpe cost (`1.02 → 0.91`); reserve as an optional capital-preservation knob for larger account tiers.
 
+### Era 6 — Phase 6 Gate 0: Leak-Free Historical Crypto News Event Study (`P6.0`, `2026-12-04`)
+- **Dataset & Method:** `229,158` timestamped CoinDesk articles (`2019-10-29..2025-02-01`, `is_date_only = False`), scored on local GPU via **2019-vintage `ProsusAI/finbert`** (100% zero pretraining lookahead), strictly `23:55 UTC` + `+1d` lagged, causally orthogonalized (`252d` rolling ridge OLS) against trailing `1d`/`5d`/`20d` BTC returns, `DVOL`, `DVOL` percentile, trend regime, and `P5.0` FOMC/CPI/NFP dates (`scripts/news_event_study.py`).
+- **Headline Finding (`Control R^2`):** **`45.4%`** of `news_sent_mean` (`33.7%` of `news_neg_share`, `27.7%` of `news_tail_neg_p10`) is purely journalists echoing trailing BTC price, DVOL, and regime.
+- **Residualized Results → `FAIL_SKIP_PHASE6` (`P4.7a`/`P4.7b` Cancelled):**
+  - **Test A (Directional 1d/3d/5d/10d):** `0/16` cleared (`max |oos_t_eff| = 0.39`, `oos_q = 0.983`).
+  - **Test B (Vol Jump & Tail Crash AUROC):** Vol-jump `oos_q = 0.973`; left-tail crash AUROC `0.435–0.551` (`oos_p_perm >= 0.143`, pure coin-flip).
+  - **Test C (Conditional Veto):** FinBERT negative sentiment residuals actively **hurt** `regime_composite` (`veto_value = -120 bps` IS / `-121 bps` OOS — vetoing unexpectedly bearish headlines threw away `+175/+223 bps` rebounds); on `vol_vrp_regime_options`, `oos_p_veto >= 0.176`. *(Footnote: pure non-LLM article-count shock `resid_vol_shock` had consistent negative returns on `regime_composite` [`+290 bps` IS `p=0.027`, `+270 bps` OOS `p=0.115` on `n=8`], but failed OOS significance and tail-crash AUROC `0.44`.)*
+- **Decision:** Permanently close daily crypto news/LLM overlay research (`P4.7a`/`P4.7b` not built). Focus shifts from strategy mining to **live paper + shadow incubation and disciplined operations**.
+
 ---
 
 ## 3. Permanent Lessons & Anti-Overfitting Rules for Future Research

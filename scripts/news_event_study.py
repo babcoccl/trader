@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -94,19 +95,44 @@ def _detect_column(columns: Sequence[str], candidates: Sequence[str], kind: str)
     raise ValueError(f"could not auto-detect {kind} column; pass it explicitly")
 
 
+_DAYFIRST_RE = re.compile(r"(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?!\d)")
+
+
+def _infer_dayfirst(values: pd.Series) -> bool:
+    day_votes = 0
+    month_votes = 0
+    for text in values.dropna().astype(str).head(1000):
+        for match in _DAYFIRST_RE.finditer(text):
+            first = int(match.group(1))
+            second = int(match.group(2))
+            if first > 12 and second <= 12:
+                day_votes += 1
+            elif second > 12 and first <= 12:
+                month_votes += 1
+    return day_votes > 0 and month_votes == 0
+
+
+def _parse_datetime_values(values: pd.Series) -> pd.Series:
+    return pd.to_datetime(
+        values,
+        utc=True,
+        errors="coerce",
+        format="mixed",
+        dayfirst=_infer_dayfirst(values),
+    )
+
+
 def _parse_timestamp_column(values: pd.Series) -> pd.Series:
     numeric = pd.to_numeric(values, errors="coerce")
     nonblank = values.notna() & values.astype(str).str.strip().ne("")
-    nonblank_count = int(nonblank.sum())
-    numeric_count = int((numeric.notna() & nonblank).sum())
-    numeric_ratio = numeric_count / nonblank_count if nonblank_count else 0.0
-    if numeric_ratio >= 0.98:
-        finite = numeric.dropna()
-        if not finite.empty and float(finite.max()) > 1e12:
-            return pd.to_datetime(numeric, unit="ms", utc=True, errors="coerce")
-        if not finite.empty and float(finite.max()) > 1e9:
-            return pd.to_datetime(numeric, unit="s", utc=True, errors="coerce")
-    return pd.to_datetime(values, utc=True, errors="coerce", format="mixed")
+    numeric_valid = numeric.notna() & nonblank
+    finite = numeric.loc[numeric_valid]
+    text_parsed = _parse_datetime_values(values)
+    if not finite.empty and float(finite.max()) > 1e9:
+        unit = "ms" if float(finite.max()) > 1e12 else "s"
+        numeric_parsed = pd.to_datetime(numeric, unit=unit, utc=True, errors="coerce")
+        return numeric_parsed.where(numeric_valid, text_parsed)
+    return text_parsed
 
 
 def load_news_csv(
@@ -126,9 +152,17 @@ def load_news_csv(
     if text_col not in raw.columns:
         raise ValueError(f"text column not found: {text_col}")
 
+    parsed_times = _parse_timestamp_column(raw[time_col])
+    raw_time_text = raw[time_col].astype(str).str.strip()
+    bare_date = raw_time_text.str.fullmatch(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}")
+    timed_text = raw_time_text.str.contains(r"[:T ]", regex=True)
+    if bool(bare_date.any()) and bool(timed_text.any()):
+        parsed_times = parsed_times.where(
+            ~bare_date, parsed_times + pd.Timedelta(days=1)
+        )
     out = pd.DataFrame(
         {
-            "published_at": _parse_timestamp_column(raw[time_col]),
+            "published_at": parsed_times,
             "text": raw[text_col].astype(str).str.strip(),
         }
     )

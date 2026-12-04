@@ -61,6 +61,34 @@ def test_point_in_time_cutoff_and_date_only_safety(tmp_path: Path) -> None:
     assert pd.Timestamp("2024-06-07") in date_daily.index
 
 
+def test_timestamp_parser_day_first_mixed_precision_and_sparse_formats(
+    tmp_path: Path,
+) -> None:
+    day_first_path = tmp_path / "day_first.csv"
+    pd.DataFrame(
+        {
+            "published_at": ["13/01/2024", "02/01/2024"],
+            "title": ["a", "b"],
+        }
+    ).to_csv(day_first_path, index=False)
+    day_first_news, _ = load_news_csv(day_first_path)
+    assert day_first_news["published_at"].dt.strftime("%Y-%m-%d").tolist() == [
+        "2024-01-02",
+        "2024-01-13",
+    ]
+
+    mixed_path = tmp_path / "mixed_formats.csv"
+    pd.DataFrame(
+        {
+            "published_at": [1704067200, "2024-01-02T00:00:00Z"],
+            "title": ["a", "b"],
+        }
+    ).to_csv(mixed_path, index=False)
+    mixed_news, _ = load_news_csv(mixed_path)
+    assert len(mixed_news) == 2
+    assert mixed_news["published_at"].dt.year.eq(2024).all()
+
+
 def test_timestamp_parser_blank_unix_values(tmp_path: Path) -> None:
     unix_path = tmp_path / "unix_blank.csv"
     pd.DataFrame(

@@ -142,8 +142,24 @@ def test_generate_macro_events_csv(tmp_path: Path) -> None:
     counts = {"FOMC": 0, "CPI": 0, "NFP": 0}
     for _d, event_type in body:
         counts[event_type] += 1
-    assert counts == {"FOMC": 48, "CPI": 71, "NFP": 72}
+    assert counts == {"FOMC": 48, "CPI": 71, "NFP": 71}
+    assert len(body) == 190
     dates = [d for d, _ in body]
     assert dates == sorted(dates)
     for d in dates:
         assert date.fromisoformat(d).weekday() < 5
+    pairs = set(zip(dates, [t for _, t in body], strict=True))
+    for present in (
+        ("2021-10-08", "NFP"),
+        ("2025-08-12", "CPI"),
+        ("2025-09-11", "CPI"),
+        ("2025-11-20", "NFP"),
+        ("2025-12-16", "NFP"),
+    ):
+        assert present in pairs
+    for absent in (
+        ("2021-10-01", "NFP"),
+        ("2025-08-13", "CPI"),
+        ("2025-09-10", "CPI"),
+    ):
+        assert absent not in pairs

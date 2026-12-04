@@ -157,14 +157,20 @@ Phase 6 (`P4.7` in docs/PHASE4_SPECS.md §4 — Local LLM Crypto News-Event Shad
          - 2024: `2024-01-31, 2024-03-20, 2024-05-01, 2024-06-12, 2024-07-31, 2024-09-18, 2024-11-07, 2024-12-18`
          - 2025: `2025-01-29, 2025-03-19, 2025-05-07, 2025-06-18, 2025-07-30, 2025-09-17, 2025-10-29, 2025-12-10`
          - 2026: `2026-01-28, 2026-03-18, 2026-04-29, 2026-06-17, 2026-07-29, 2026-09-16, 2026-10-28, 2026-12-09`
-       - **`CPI` (71 verified BLS release dates 2021–2026; October 2025 CPI was omitted/delayed by the federal appropriations lapse, with Sept 2025 and Nov 2025 prints rescheduled in the 2025 line below):**
+       - **`CPI` (71 verified BLS release dates 2021–2026; October 2025 standalone CPI was not collected during the federal appropriations lapse, with Sept 2025 CPI released `2025-10-24` and Nov 2025 CPI released `2025-12-18`):**
          - 2021: `2021-01-13, 2021-02-10, 2021-03-10, 2021-04-13, 2021-05-12, 2021-06-10, 2021-07-13, 2021-08-11, 2021-09-14, 2021-10-13, 2021-11-10, 2021-12-10`
          - 2022: `2022-01-12, 2022-02-10, 2022-03-10, 2022-04-12, 2022-05-11, 2022-06-10, 2022-07-13, 2022-08-10, 2022-09-13, 2022-10-13, 2022-11-10, 2022-12-13`
          - 2023: `2023-01-12, 2023-02-14, 2023-03-14, 2023-04-12, 2023-05-10, 2023-06-13, 2023-07-12, 2023-08-10, 2023-09-13, 2023-10-12, 2023-11-14, 2023-12-12`
          - 2024: `2024-01-11, 2024-02-13, 2024-03-12, 2024-04-10, 2024-05-15, 2024-06-12, 2024-07-11, 2024-08-14, 2024-09-11, 2024-10-10, 2024-11-13, 2024-12-11`
-         - 2025: `2025-01-15, 2025-02-12, 2025-03-12, 2025-04-10, 2025-05-14, 2025-06-11, 2025-07-15, 2025-08-13, 2025-09-10, 2025-10-24, 2025-12-18`
-         - 2026: `2026-01-13, 2026-02-11, 2026-03-11, 2026-04-15, 2026-05-13, 2026-06-10, 2026-07-15, 2026-08-12, 2026-09-16, 2026-10-14, 2026-11-10, 2026-12-10`
-       - **`NFP` (72 dates 2021–2026):** Deterministic helper `_first_friday(year, month)` returning the first Friday of each month (if that Friday is Jan 1, shift to the second Friday `Jan 8`; if July 4, shift to Thursday `July 3`, matching official BLS Employment Situation holiday convention).
+         - 2025: `2025-01-15, 2025-02-12, 2025-03-12, 2025-04-10, 2025-05-13, 2025-06-11, 2025-07-15, 2025-08-12, 2025-09-11, 2025-10-24, 2025-12-18`
+         - 2026: `2026-01-13, 2026-02-13, 2026-03-11, 2026-04-10, 2026-05-12, 2026-06-10, 2026-07-14, 2026-08-12, 2026-09-11, 2026-10-14, 2026-11-10, 2026-12-10`
+       - **`NFP` (71 verified BLS Employment Situation release dates 2021–2026 — explicit table rather than a first-Friday heuristic, capturing statutory second-Friday releases, Independence Day shifts, and the late-2025/early-2026 shutdown reschedules where Oct 2025 payrolls merged into the Dec 16, 2025 report):**
+         - 2021: `2021-01-08, 2021-02-05, 2021-03-05, 2021-04-02, 2021-05-07, 2021-06-04, 2021-07-02, 2021-08-06, 2021-09-03, 2021-10-08, 2021-11-05, 2021-12-03`
+         - 2022: `2022-01-07, 2022-02-04, 2022-03-04, 2022-04-01, 2022-05-06, 2022-06-03, 2022-07-08, 2022-08-05, 2022-09-02, 2022-10-07, 2022-11-04, 2022-12-02`
+         - 2023: `2023-01-06, 2023-02-03, 2023-03-10, 2023-04-07, 2023-05-05, 2023-06-02, 2023-07-07, 2023-08-04, 2023-09-01, 2023-10-06, 2023-11-03, 2023-12-08`
+         - 2024: `2024-01-05, 2024-02-02, 2024-03-08, 2024-04-05, 2024-05-03, 2024-06-07, 2024-07-05, 2024-08-02, 2024-09-06, 2024-10-04, 2024-11-01, 2024-12-06`
+         - 2025: `2025-01-10, 2025-02-07, 2025-03-07, 2025-04-04, 2025-05-02, 2025-06-06, 2025-07-03, 2025-08-01, 2025-09-05, 2025-11-20, 2025-12-16`
+         - 2026: `2026-01-09, 2026-02-11, 2026-03-06, 2026-04-03, 2026-05-08, 2026-06-05, 2026-07-02, 2026-08-07, 2026-09-04, 2026-10-02, 2026-11-06, 2026-12-04`
      - Write CSV header `date,event_type` and print `wrote <path> (<N> events)`.
   6. **`tests/backtest/test_baseline_regression.py` (new — permanent Golden Baseline Regression Guard):**
      - Execute all 3 champions over `start_date="2018-04-01"`, `end_date="2026-11-19"`, `include_series=False` (default `n_trials=60`) using bundled git-tracked fixtures only (must NOT depend on local uncommitted CSVs!), and assert exact match (`abs=1e-9` for floats, `==` for `trades`):
@@ -193,7 +199,7 @@ Phase 6 (`P4.7` in docs/PHASE4_SPECS.md §4 — Local LLM Crypto News-Event Shad
      - `apply_macro_entry_veto`: an all-`True` daily signal over `2024-06-08..2024-06-15` with FOMC on Wednesday `2024-06-12` and `pre_days=1, post_days=0` clears decision days `2024-06-10` and `2024-06-11`, so after `options_engine.run_defined_risk_options` shifts by `+1`, `entry_mask` is `False` on Tuesday `2024-06-11` and Wednesday `2024-06-12` (and `True` on unblocked weekdays); Monday event `2024-06-10` with `pre_days=0` clears Sunday `2024-06-09` so Monday opening is blocked; negative `pre_days` raises `ValueError`.
      - Missing CSV guard: calling `execute_backtest` on `vol_vrp_regime_options` with `params={"macro_veto_pre_days": 0}` when `service.MACRO_EVENTS_CSV` points to a nonexistent `tmp_path` returns `data_status == "missing"`.
      - Default zero-regression check: with `params={}` (`macro_veto_pre_days=None`), `execute_backtest` never calls `load_macro_events` (verified via monkeypatch that raises if invoked).
-     - `generate_macro_events.py`: writing to `tmp_path / "macro_events.csv"` produces valid CSV with columns `["date", "event_type"]`, `48` `FOMC` rows, `71` `CPI` rows, `72` `NFP` rows, sorted ascending, and zero Saturday/Sunday dates.
+     - `generate_macro_events.py`: writing to `tmp_path / "macro_events.csv"` produces valid CSV with columns `["date", "event_type"]`, `48` `FOMC` rows, `71` `CPI` rows, `71` `NFP` rows (`190` total), sorted ascending, zero Saturday/Sunday dates, and asserts verified edge-case dates (`("2021-10-08", "NFP")`, `("2025-08-12", "CPI")`, `("2025-09-11", "CPI")`, `("2025-11-20", "NFP")`, `("2025-12-16", "NFP")`) are present while heuristic/wrong dates (`("2021-10-01", "NFP")`, `("2025-08-13", "CPI")`, `("2025-09-10", "CPI")`) are absent.
 - **Done when:** All new and existing tests pass offline without committing `macro_events.csv`; CI gate green (both Unix & PowerShell).
 - **Out of scope:** Changing `vol_vrp_regime_options` defaults to enable the veto (ablation runs post-merge first; keep only if OOS Calmar, CVaR-99, and `G6_PLACEBO` improve without hurting `G5_CADENCE`) or touching `src/trader/shadow/`.
 

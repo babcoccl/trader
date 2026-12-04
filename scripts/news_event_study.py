@@ -572,11 +572,11 @@ def _json_safe(value: Any) -> Any:
         return [_json_safe(v) for v in value]
     if isinstance(value, tuple):
         return [_json_safe(v) for v in value]
-    if isinstance(value, (np.bool_, bool)):
+    if isinstance(value, np.bool_ | bool):
         return bool(value)
-    if isinstance(value, (np.integer, int)):
+    if isinstance(value, np.integer | int):
         return int(value)
-    if isinstance(value, (np.floating, float)):
+    if isinstance(value, np.floating | float):
         number = float(value)
         return number if math.isfinite(number) else None
     if isinstance(value, pd.Timestamp):

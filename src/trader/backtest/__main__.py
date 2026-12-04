@@ -106,6 +106,18 @@ def main() -> None:
         "(default: BTC-USD_close,ETH-USD_close; spread is log(col_b/col_a))",
     )
     parser.add_argument(
+        "--rebalance-freq",
+        choices=["daily", "weekly", "monthly", "none"],
+        default="daily",
+        help="portfolio rebalancing frequency (default: daily)",
+    )
+    parser.add_argument(
+        "--cppi-max-dd",
+        type=float,
+        default=None,
+        help="optional Chan CPPI maximum drawdown floor for portfolio diagnostics",
+    )
+    parser.add_argument(
         "--portfolio-sleeves",
         help="comma-separated candidate preset names for the multi-sleeve "
         "portfolio allocator (e.g. regime_composite,vol_vrp_condor)",
@@ -350,7 +362,12 @@ def main() -> None:
             if weight_list is not None
             else None
         )
-        portfolio = evaluate_portfolio(weights=weights, sleeve_equities=sleeve_equities)
+        portfolio = evaluate_portfolio(
+            weights=weights,
+            sleeve_equities=sleeve_equities,
+            rebalance_freq=args.rebalance_freq,
+            cppi_max_dd=args.cppi_max_dd,
+        )
         if args.format == "json":
             print(json.dumps(portfolio, default=str, indent=2, allow_nan=False))
         else:
@@ -377,6 +394,24 @@ def main() -> None:
                     )
             else:
                 print("correlation audit: no pairs above threshold")
+            cole_parts = [
+                f"{pair['a']}/{pair['b']}={pair['verdict']}"
+                f"(overlap {pair['overlap_pct']:.2f}, "
+                f"align {pair['directional_align_pct']:.2f}, "
+                f"corr {pair['pnl_corr']:+.2f})"
+                for pair in portfolio["cole_audit"]
+            ]
+            print("cole_audit: " + ("; ".join(cole_parts) if cole_parts else "none"))
+            if "cppi" in portfolio:
+                cppi = portfolio["cppi"]
+                cppi_metrics = cppi["metrics"]
+                print(
+                    f"cppi: floor {cppi['max_dd_floor']:.2f} "
+                    f"avg_exposure {cppi['avg_exposure']:.2f} "
+                    f"min_exposure {cppi['min_exposure']:.2f} "
+                    f"floor_breached {cppi['floor_breached']} "
+                    f"maxdd {cppi_metrics['max_dd'] * 100:.1f}%"
+                )
             for name in portfolio["sleeves"]:
                 kelly = portfolio["per_sleeve"][name]["kelly"]
                 print(

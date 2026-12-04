@@ -8,7 +8,7 @@ Backtest-only analytics; nothing here allocates live capital.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -17,6 +17,7 @@ from trader.backtest import stats as bt_stats
 
 PERIODS_PER_YEAR: float = 365.0
 CONE_CHECKPOINTS: tuple[int, ...] = (30, 60, 90, 120, 180)
+RebalanceFreq = Literal["daily", "weekly", "monthly", "none"]
 
 
 def independent_half_kelly(
@@ -126,7 +127,13 @@ def _series_metrics(
     # ``r_port`` is indexed by end-of-period dates, so without ``span_start``
     # (the date the first return accrues from) the first interval's time is
     # dropped, exaggerating annualized figures.
-    clock_start = span_start if span_start is not None else r_port.index[0]
+    clock_start = (
+        span_start
+        if span_start is not None
+        else r_port.index[0]
+        if n
+        else pd.Timestamp("1970-01-01")
+    )
     elapsed_days = (r_port.index[-1] - clock_start).days if n else 0
     periods_per_year = _infer_periods_per_year(n, elapsed_days)
     years = elapsed_days / 365.25
@@ -154,12 +161,239 @@ def _series_metrics(
     }
 
 
+def cppi_drawdown_overlay(
+    daily_returns: pd.Series,
+    *,
+    max_dd_floor: float = 0.25,
+    multiplier: float = 1.0,
+    span_start: pd.Timestamp | None = None,
+) -> dict[str, Any]:
+    """Shrink-only Chan CPPI drawdown cushion (exposure clamped to [0.0, 1.0])."""
+    if not 0.0 < max_dd_floor < 1.0:
+        raise ValueError("max_dd_floor must be strictly between 0 and 1")
+    if multiplier <= 0.0:
+        raise ValueError("multiplier must be positive")
+
+    raw = daily_returns.to_numpy(dtype=float)
+    raw = np.where(np.isfinite(raw), raw, 0.0)
+    equity = 1.0
+    peak = 1.0
+    cppi_returns: list[float] = []
+    exposures: list[float] = []
+    for r_t in raw:
+        floor_t = peak * (1.0 - max_dd_floor)
+        cushion_frac = max(0.0, (equity - floor_t) / (peak * max_dd_floor))
+        exposure_t = min(1.0, max(0.0, multiplier * cushion_frac))
+        r_cppi_t = exposure_t * float(r_t)
+        cppi_returns.append(r_cppi_t)
+        exposures.append(exposure_t)
+        equity = max(1e-9, equity * (1.0 + r_cppi_t))
+        peak = max(peak, equity)
+
+    r_cppi_series = pd.Series(cppi_returns, index=daily_returns.index, name="cppi")
+    exp_series = pd.Series(exposures, index=daily_returns.index, name="exposure")
+    metrics = _series_metrics(r_cppi_series, span_start=span_start)
+    return {
+        "returns": r_cppi_series,
+        "exposure": exp_series,
+        "max_dd_floor": float(max_dd_floor),
+        "avg_exposure": float(exp_series.mean()) if len(exp_series) else 0.0,
+        "min_exposure": float(exp_series.min()) if len(exp_series) else 0.0,
+        "floor_breached": bool(metrics["max_dd"] < -max_dd_floor - 1e-9),
+        "metrics": metrics,
+    }
+
+
+def fitness_feedback_control(
+    daily_returns: pd.Series,
+    *,
+    window: int = 60,
+    phi_off: float = -0.5,
+    phi_on: float = 0.25,
+    quit_dd: float | None = None,
+    span_start: pd.Timestamp | None = None,
+) -> dict[str, Any]:
+    """Durenard Fitness Feedback Control (FFC) shadow-simulator hysteresis."""
+    if window < 5:
+        raise ValueError("window must be at least 5")
+    if phi_on <= phi_off:
+        raise ValueError("phi_on must be greater than phi_off")
+
+    values = daily_returns.to_numpy(dtype=float)
+    values = np.where(np.isfinite(values), values, 0.0)
+    r = pd.Series(values, index=daily_returns.index, name="raw")
+    n = len(r)
+    clock_start = (
+        span_start
+        if span_start is not None
+        else r.index[0]
+        if n
+        else pd.Timestamp("1970-01-01")
+    )
+    elapsed_days = (r.index[-1] - clock_start).days if n else 0
+    periods_per_year = _infer_periods_per_year(n, elapsed_days)
+    roll_mean = r.rolling(window, min_periods=window).mean()
+    roll_std = r.rolling(window, min_periods=window).std(ddof=1).replace(0.0, np.nan)
+    fitness_lag = (roll_mean / roll_std * math.sqrt(periods_per_year)).shift(1)
+
+    active = True
+    live_eq = 1.0
+    live_peak = 1.0
+    switches = 0
+    ffc_returns: list[float] = []
+    active_values: list[bool] = []
+    for t in range(n):
+        live_dd = (live_eq / live_peak) - 1.0
+        fit = float(fitness_lag.iloc[t])
+        if active:
+            if (math.isfinite(fit) and fit < phi_off) or (
+                quit_dd is not None and live_dd <= quit_dd
+            ):
+                active = False
+                switches += 1
+        elif math.isfinite(fit) and fit > phi_on:
+            active = True
+            switches += 1
+            live_peak = live_eq
+
+        r_ffc_t = float(values[t]) if active else 0.0
+        ffc_returns.append(r_ffc_t)
+        active_values.append(active)
+        live_eq = max(1e-9, live_eq * (1.0 + r_ffc_t))
+        live_peak = max(live_peak, live_eq)
+
+    r_ffc_series = pd.Series(ffc_returns, index=daily_returns.index, name="ffc")
+    mask_series = pd.Series(active_values, index=daily_returns.index, name="active")
+    return {
+        "returns": r_ffc_series,
+        "active_mask": mask_series,
+        "switches": int(switches),
+        "pct_active": float(mask_series.mean()) if len(mask_series) else 0.0,
+        "metrics": _series_metrics(r_ffc_series, span_start=span_start),
+    }
+
+
+def cole_correlation_audit(
+    returns_df: pd.DataFrame,
+    *,
+    active_eps: float = 1e-9,
+) -> list[dict[str, Any]]:
+    """Cole 3-point correlation audit per distinct sleeve pair."""
+    audit: list[dict[str, Any]] = []
+    columns = list(returns_df.columns)
+    for i, a in enumerate(columns):
+        for b in columns[i + 1 :]:
+            ra = returns_df[a].to_numpy(dtype=float)
+            rb = returns_df[b].to_numpy(dtype=float)
+            act_a = np.abs(ra) > active_eps
+            act_b = np.abs(rb) > active_eps
+            both = act_a & act_b
+            n_both = int(np.sum(both))
+            overlap_pct = float(np.mean(both)) if len(ra) > 0 else 0.0
+            directional_align_pct = (
+                float(np.mean((ra[both] * rb[both]) > 0.0)) if n_both > 0 else 0.0
+            )
+
+            finite = both & np.isfinite(ra) & np.isfinite(rb)
+            pnl_corr = 0.0
+            if int(np.sum(finite)) > 1:
+                fa = ra[finite]
+                fb = rb[finite]
+                if float(np.std(fa)) > 1e-15 and float(np.std(fb)) > 1e-15:
+                    corr = float(np.corrcoef(fa, fb)[0, 1])
+                    pnl_corr = corr if math.isfinite(corr) else 0.0
+
+            flags: list[str] = []
+            if overlap_pct > 0.40:
+                flags.append("OVERLAP_GT_40PCT")
+            if directional_align_pct > 0.60:
+                flags.append("DIRECTIONAL_ALIGN_GT_60PCT")
+            if abs(pnl_corr) > 0.30:
+                flags.append("HIGH_PNL_CORR")
+            if abs(pnl_corr) > 0.60 or (
+                overlap_pct > 0.40 and directional_align_pct > 0.60
+            ):
+                verdict = "REDUNDANT"
+            elif flags:
+                verdict = "WATCH"
+            else:
+                verdict = "DIVERSIFIED"
+            audit.append(
+                {
+                    "a": str(a),
+                    "b": str(b),
+                    "overlap_pct": overlap_pct,
+                    "directional_align_pct": directional_align_pct,
+                    "pnl_corr": pnl_corr,
+                    "flags": flags,
+                    "verdict": verdict,
+                }
+            )
+    return audit
+
+
+def rebalanced_portfolio_returns(
+    returns_df: pd.DataFrame,
+    weights: dict[str, float],
+    *,
+    rebalance_freq: RebalanceFreq = "daily",
+) -> pd.Series:
+    """Blended daily portfolio returns under periodic or no rebalancing."""
+    if rebalance_freq not in ("daily", "weekly", "monthly", "none"):
+        raise ValueError("rebalance_freq must be daily, weekly, monthly, or none")
+    weight_sum = float(sum(weights.values()))
+    if weight_sum <= 0.0:
+        raise ValueError("sum of portfolio weights must be positive")
+
+    columns = [str(c) for c in returns_df.columns]
+    missing = [name for name in columns if name not in weights]
+    if missing:
+        raise ValueError(f"missing weights for sleeves: {missing}")
+    rets_mat = returns_df.to_numpy(dtype=float)
+    w_vec = np.array([weights[name] for name in columns], dtype=float)
+    if rebalance_freq == "daily":
+        return pd.Series(rets_mat @ w_vec, index=returns_df.index, name="portfolio")
+
+    sleeve_vals = w_vec.copy()
+    cash_val = 1.0 - weight_sum
+    prev_total = 1.0
+    r_port = np.zeros(len(returns_df), dtype=float)
+    idx = pd.DatetimeIndex(returns_df.index)
+    for t in range(len(returns_df)):
+        if t > 0:
+            current = idx[t]
+            previous = idx[t - 1]
+            if rebalance_freq == "weekly":
+                boundary = (current.isocalendar().year, current.isocalendar().week) != (
+                    previous.isocalendar().year,
+                    previous.isocalendar().week,
+                )
+            elif rebalance_freq == "monthly":
+                boundary = (current.year, current.month) != (
+                    previous.year,
+                    previous.month,
+                )
+            else:
+                boundary = False
+            if boundary:
+                sleeve_vals = prev_total * w_vec
+                cash_val = prev_total * (1.0 - weight_sum)
+
+        sleeve_vals = sleeve_vals * (1.0 + rets_mat[t])
+        new_total = float(np.sum(sleeve_vals) + cash_val)
+        r_port[t] = (new_total / prev_total) - 1.0 if prev_total > 1e-12 else 0.0
+        prev_total = max(1e-9, new_total)
+    return pd.Series(r_port, index=returns_df.index, name="portfolio")
+
+
 def evaluate_portfolio(
     sleeve_equities: dict[str, pd.Series],
     weights: dict[str, float] | None = None,
     *,
     corr_warn_threshold: float = 0.30,
     seed: int = 42,
+    rebalance_freq: RebalanceFreq = "daily",
+    cppi_max_dd: float | None = None,
 ) -> dict[str, Any]:
     """Align sleeves on their shared overlap, compute the correlation matrix and
     high-correlation warnings, per-sleeve Half-Kelly, blended portfolio metrics,
@@ -207,10 +441,7 @@ def evaluate_portfolio(
             if abs(value) > corr_warn_threshold:
                 high_corr_pairs.append({"a": a, "b": b, "corr": value})
 
-    w_vec = np.array([weights[n] for n in names], dtype=float)
-    r_port = pd.Series(
-        rets.to_numpy(dtype=float) @ w_vec, index=rets.index, name="portfolio"
-    )
+    r_port = rebalanced_portfolio_returns(rets, weights, rebalance_freq=rebalance_freq)
 
     span_start = pd.Timestamp(frame.index[0])
     per_sleeve: dict[str, Any] = {}
@@ -222,8 +453,7 @@ def evaluate_portfolio(
 
     portfolio_metrics = _series_metrics(r_port, span_start=span_start)
     cone = live_incubation_cone(r_port, seed=seed)
-
-    return {
+    result: dict[str, Any] = {
         "sleeves": names,
         "weights": {n: float(weights[n]) for n in names},
         "start": str(rets.index[0].date()),
@@ -236,4 +466,18 @@ def evaluate_portfolio(
         "per_sleeve": per_sleeve,
         "portfolio": portfolio_metrics,
         "incubation_cone": cone,
+        "rebalance_freq": rebalance_freq,
+        "cole_audit": cole_correlation_audit(rets),
     }
+    if cppi_max_dd is not None:
+        cppi = cppi_drawdown_overlay(
+            r_port, max_dd_floor=cppi_max_dd, span_start=span_start
+        )
+        result["cppi"] = {
+            "max_dd_floor": cppi["max_dd_floor"],
+            "avg_exposure": cppi["avg_exposure"],
+            "min_exposure": cppi["min_exposure"],
+            "floor_breached": cppi["floor_breached"],
+            "metrics": cppi["metrics"],
+        }
+    return result

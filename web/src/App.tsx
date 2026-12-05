@@ -129,7 +129,7 @@ export function App() {
       </div>
       <main className="workspace">
         {tab === "Command" ? (
-          <Overview />
+          <Overview onNavigate={setTab} />
         ) : tab === "Strategies" ? (
           <>
             <Positions />

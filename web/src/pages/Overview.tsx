@@ -253,6 +253,18 @@ function filterSeries(series: PortfolioSeriesPointOut[], window: ChartWindow): P
   return series.filter((point) => Date.parse(`${point.day}T00:00:00Z`) >= cutoff);
 }
 
+function optionsDrawdownByDay(series: PortfolioSeriesPointOut[]): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  let peak: number | null = null;
+  for (const point of series) {
+    const equity = numberOrNull(point.options_equity_usd);
+    if (equity === null || equity <= 0) continue;
+    peak = peak === null ? equity : Math.max(peak, equity);
+    out.set(point.day, (equity / peak - 1) * 100);
+  }
+  return out;
+}
+
 function chartRows(
   series: PortfolioSeriesPointOut[],
   optionsDrawdownByDay: ReadonlyMap<string, number>,
@@ -459,15 +471,10 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
   const subsidy = useQuery({ queryKey: ["subsidy"], queryFn: api.subsidy, refetchInterval: 15_000 });
 
   const rows = useMemo(() => {
-    const strategiesData = strategiesQuery.data;
-    const optionsSeries =
-      strategiesData?.strategies.find((strategy) => strategy.sleeve_type === "options")?.series ?? [];
-    const optionsDrawdownByDay = new Map(
-      optionsSeries.map((point) => [point.day, point.drawdown_pct * 100] as const),
-    );
+    const portfolioSeries = strategiesQuery.data?.portfolio.series ?? [];
     return chartRows(
-      filterSeries(strategiesData?.portfolio.series ?? [], chartWindow),
-      optionsDrawdownByDay,
+      filterSeries(portfolioSeries, chartWindow),
+      optionsDrawdownByDay(portfolioSeries),
     );
   }, [strategiesQuery.data, chartWindow]);
 

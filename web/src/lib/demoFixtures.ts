@@ -1,0 +1,508 @@
+/// <reference types="vite/client" />
+
+import type { RulesOut, StatusOut, StrategiesOut } from "../api/client";
+
+function iso(msAgo = 0): string {
+  return new Date(Date.now() - msAgo).toISOString();
+}
+
+function day(msAgo: number): string {
+  return iso(msAgo).slice(0, 10);
+}
+
+function makeSeries(start: number, drift: number, days = 30) {
+  return Array.from({ length: days }, (_, i) => {
+    const wave = Math.sin(i / 3.2) * 90 + Math.cos(i / 5.1) * 45;
+    const equity = start + (i / (days - 1)) * drift + wave;
+    return {
+      day: day((days - 1 - i) * 24 * 3600_000),
+      equity_usd: equity.toFixed(2),
+      drawdown_pct: -Math.max(0, (10580 - equity) / 10580),
+    };
+  });
+}
+
+function ruleSet(positiveCount: number) {
+  const names = [
+    ["sma50", "Price above its 50-day average"],
+    ["sma100", "Price above its 100-day average"],
+    ["sma200", "Price above its 200-day average"],
+    ["momentum30", "Price above its level 30 days ago"],
+    ["momentum90", "Price above its level 90 days ago"],
+    ["momentum180", "Price above its level 180 days ago"],
+    ["breakout20", "20-day breakout"],
+    ["breakout55", "55-day breakout"],
+    ["breakout100", "100-day breakout"],
+  ] as const;
+  return names.map(([name, label], i) => ({
+    name,
+    label,
+    positive: i < positiveCount,
+    level: 88000 + i * 900,
+    distance: 0.015 + i * 0.004,
+  }));
+}
+
+const demoStatus: StatusOut = {
+  mode: "paper",
+  halted: false,
+  halt_reason: null,
+  equity_usd: "10412.30",
+  invested_fraction: 0.64,
+  drawdown: 0.014,
+  halt_at: 0.35,
+  pending_plans: 1,
+  last_check_at: iso(38_000),
+  last_check_reason: "BTC $96,150 · ETH $3,410. Stops clear; no action.",
+  next_daily_decision_at: new Date(Date.now() + 11.8 * 3600_000).toISOString(),
+  last_trade_at: iso(4 * 3600_000),
+  services: [
+    { name: "collector", status: "ok", last_heartbeat_at: iso(38_000) },
+    { name: "engine", status: "ok", last_heartbeat_at: iso(41_000) },
+    { name: "executor", status: "ok", last_heartbeat_at: iso(44_000) },
+  ],
+};
+
+function makeStrategies(): StrategiesOut {
+  const spotSeries = makeSeries(7900, 340);
+  const optionsSeries = makeSeries(2100, 72);
+  const portfolioSeries = spotSeries.map((p, i) => {
+    const opt = optionsSeries[i];
+    const combined = Number(p.equity_usd) + Number(opt.equity_usd);
+    return {
+      day: p.day,
+      combined_equity_usd: combined.toFixed(2),
+      spot_equity_usd: p.equity_usd,
+      options_equity_usd: opt.equity_usd,
+      drawdown_pct: -Math.max(0, (10580 - combined) / 10580),
+      btc_benchmark_usd: (9600 + i * 24).toFixed(2),
+      btc_eth_benchmark_usd: (9850 + i * 19).toFixed(2),
+      cone_p10_usd: (9600 + i * 8).toFixed(2),
+      cone_p50_usd: (10000 + i * 18).toFixed(2),
+      cone_p90_usd: (10400 + i * 30).toFixed(2),
+    };
+  });
+  return {
+    portfolio: {
+      mode: "paper",
+      combined_equity_usd: "10412.30",
+      starting_equity_usd: "10000.00",
+      return_pct: 0.0412,
+      drawdown_pct: -0.014,
+      halt_limit_pct: -0.35,
+      target_weights: { regime_composite: 0.8, vrp_regime_options: 0.2 },
+      actual_weights: { regime_composite: 0.798, vrp_regime_options: 0.202 },
+      max_drift_pct: 0.002,
+      rebalance_cadence: "monthly",
+      days_until_rebalance: 12,
+      next_rebalance_date: day(-12 * 24 * 3600_000),
+      active_correlation_ref: 0.19,
+      cone_dd95_ref: -0.206,
+      in_incubation_cone: true,
+      incubation: {
+        started_on: day(28 * 24 * 3600_000),
+        days_elapsed: 28,
+        target_days: 56,
+        progress_pct: 50,
+        status: "incubating",
+      },
+      series: portfolioSeries,
+      cone: Array.from({ length: 57 }, (_, d) => ({
+        day: d,
+        p10_pct: -0.12 + d * 0.0006,
+        p50_pct: d * 0.0011,
+        p90_pct: 0.04 + d * 0.002,
+      })),
+    },
+    strategies: [
+      {
+        id: "regime_composite",
+        title: "Regime Composite Spot",
+        description: "Cross-sectional BTC/ETH momentum with volatility sizing and monthly 80/20 rebalancing.",
+        sleeve_type: "spot",
+        mode: "paper",
+        target_weight: 0.8,
+        current_weight: 0.798,
+        drift_pct: -0.002,
+        equity_usd: "8311.20",
+        starting_equity_usd: "8000.00",
+        return_pct: 0.0389,
+        drawdown_pct: -0.011,
+        worst_drawdown_pct: -0.036,
+        risk_limit_pct: -0.35,
+        risk_headroom_pct: 0.339,
+        closed_trades: 8,
+        winning_trades: 6,
+        fees_usd: "31.42",
+        last_updated: day(0),
+        incubation: {
+          started_on: day(28 * 24 * 3600_000),
+          days_elapsed: 28,
+          target_days: 56,
+          progress_pct: 50,
+          status: "incubating",
+        },
+        gate: {
+          regime: "uptrend",
+          rules_positive: 8,
+          dvol: null,
+          dvol_pct: null,
+          dvol_gate_passed: null,
+          active_structure: "spot",
+          allowed_now: true,
+          quit_dd_breached: false,
+          note: "BTC uptrend 8/9; target 42%.",
+        },
+        open_positions: [
+          {
+            symbol: "BTC-USD",
+            kind: "spot",
+            quantity: "0.0365",
+            entry_price: "92400",
+            mark_price: "96150",
+            value_usd: "3509.48",
+            weight: 0.337,
+            unrealized_pnl_usd: "136.88",
+            stop_price: "84200",
+            structure: null,
+            execution_target: null,
+            expiry: null,
+            dte_days: null,
+            legs: [],
+            credit_per_unit: null,
+            mtm_debit_per_unit: null,
+            max_risk_pct: null,
+            tp_target_pct: null,
+            tp_progress_pct: null,
+            opened_at: iso(9 * 24 * 3600_000),
+          },
+          {
+            symbol: "ETH-USD",
+            kind: "spot",
+            quantity: "0.542",
+            entry_price: "3280",
+            mark_price: "3410",
+            value_usd: "1848.22",
+            weight: 0.178,
+            unrealized_pnl_usd: "70.46",
+            stop_price: "2990",
+            structure: null,
+            execution_target: null,
+            expiry: null,
+            dte_days: null,
+            legs: [],
+            credit_per_unit: null,
+            mtm_debit_per_unit: null,
+            max_risk_pct: null,
+            tp_target_pct: null,
+            tp_progress_pct: null,
+            opened_at: iso(7 * 24 * 3600_000),
+          },
+        ],
+        recent_closed: [],
+        series: spotSeries,
+      },
+      {
+        id: "vrp_regime_options",
+        title: "VRP Regime Options",
+        description: "Defined-risk IBIT put credits and iron condors gated by regime, DVOL rank, and Davey quit-point drawdown.",
+        sleeve_type: "options",
+        mode: "paper",
+        target_weight: 0.2,
+        current_weight: 0.202,
+        drift_pct: 0.002,
+        equity_usd: "2101.10",
+        starting_equity_usd: "2000.00",
+        return_pct: 0.0506,
+        drawdown_pct: -0.008,
+        worst_drawdown_pct: -0.031,
+        risk_limit_pct: -0.20,
+        risk_headroom_pct: 0.192,
+        closed_trades: 5,
+        winning_trades: 4,
+        fees_usd: "8.14",
+        last_updated: day(0),
+        incubation: {
+          started_on: day(28 * 24 * 3600_000),
+          days_elapsed: 28,
+          target_days: 56,
+          progress_pct: 50,
+          status: "incubating",
+        },
+        gate: {
+          regime: "uptrend",
+          rules_positive: 8,
+          dvol: 54.2,
+          dvol_pct: 68,
+          dvol_gate_passed: true,
+          active_structure: "put_credit",
+          allowed_now: true,
+          quit_dd_breached: false,
+          note: "DVOL percentile above 45; put credit allowed.",
+        },
+        open_positions: [
+          {
+            symbol: "IBIT",
+            kind: "option_cycle",
+            quantity: "1",
+            entry_price: "0.50",
+            mark_price: "96.15",
+            value_usd: "16.00",
+            weight: 0.002,
+            unrealized_pnl_usd: "42.10",
+            stop_price: null,
+            structure: "put_credit",
+            execution_target: "IBIT",
+            expiry: day(-4 * 24 * 3600_000),
+            dte_days: 4,
+            legs: [
+              { side: "put", is_short: false, strike: 86.5 },
+              { side: "put", is_short: true, strike: 90.2 },
+            ],
+            credit_per_unit: 0.5,
+            mtm_debit_per_unit: 0.16,
+            max_risk_pct: 5,
+            tp_target_pct: 50,
+            tp_progress_pct: 68,
+            opened_at: iso(3 * 24 * 3600_000),
+          },
+        ],
+        recent_closed: [
+          {
+            symbol: "IBIT",
+            opened_at: iso(18 * 24 * 3600_000),
+            closed_at: iso(11 * 24 * 3600_000),
+            entry_price: "0.62",
+            exit_price: "0.18",
+            pnl_usd: "48.20",
+            exit_reason: "take_profit",
+            structure: "put_credit",
+            dvol_entry: 57.8,
+          },
+          {
+            symbol: "IBIT",
+            opened_at: iso(29 * 24 * 3600_000),
+            closed_at: iso(22 * 24 * 3600_000),
+            entry_price: "0.88",
+            exit_price: "0.22",
+            pnl_usd: "61.50",
+            exit_reason: "expiry",
+            structure: "iron_condor",
+            dvol_entry: 61.3,
+          },
+        ],
+        series: optionsSeries,
+      },
+    ],
+  };
+}
+
+function makeRules(): RulesOut {
+  const asset = (symbol: string, positive: number, close: number) => ({
+    symbol,
+    decided_at: iso(12 * 3600_000),
+    action: "none",
+    reason: `${symbol} uptrend (${positive}/9). Inside rebalance band; hold.`,
+    last_close: close,
+    rules_positive: positive,
+    rules: ruleSet(positive),
+    annual_vol: 0.52,
+    raw_weight: 0.42,
+    target_weight: "0.42",
+    current_weight: symbol === "BTC-USD" ? "0.337" : "0.178",
+    regime: {
+      trend: "uptrend",
+      volatility: "normal",
+      sideways: false,
+      vol_percentile: 47,
+      adx: 24.6,
+      text: `${positive} of 9 trend rules positive`,
+    },
+  });
+  return {
+    next_daily_decision_at: new Date(Date.now() + 11.8 * 3600_000).toISOString(),
+    latest_daily: {
+      ran_at: iso(12 * 3600_000),
+      action: "none",
+      reason: "Inside rebalance bands; no approval required.",
+    },
+    assets: [asset("BTC-USD", 8, 96150), asset("ETH-USD", 7, 3410)],
+    intraday: {
+      ran_at: iso(4 * 60_000),
+      action: "none",
+      reason: "Stops clear; no action.",
+      assets: [
+        { symbol: "BTC-USD", last_price: 96150, nearest_stop_distance: 0.124, drop_bid: 91000, drop_bid_distance: 0.054 },
+        { symbol: "ETH-USD", last_price: 3410, nearest_stop_distance: 0.123, drop_bid: 3200, drop_bid_distance: 0.062 },
+      ],
+    },
+    parameters: [
+      { name: "Assets", value: "BTC-USD, ETH-USD" },
+      { name: "80/20 target", value: "80% spot / 20% options" },
+    ],
+  };
+}
+
+function fixtureData(): Record<string, unknown> {
+  const strategies = makeStrategies();
+  const spot = strategies.strategies[0].open_positions;
+  return {
+    "/api/status": demoStatus,
+    "/api/strategies": strategies,
+    "/api/rules": makeRules(),
+    "/api/decisions": [
+      {
+        id: 91,
+        cycle: "intraday",
+        ran_at: iso(4 * 60_000),
+        symbol: null,
+        target_weight: null,
+        current_weight: null,
+        action: "none",
+        reason: "BTC $96,150 · ETH $3,410. Stops clear; no action.",
+        details: {},
+      },
+      {
+        id: 88,
+        cycle: "daily",
+        ran_at: iso(12 * 3600_000),
+        symbol: "BTC-USD",
+        target_weight: "0.42",
+        current_weight: "0.337",
+        action: "plan_proposed",
+        reason: "BTC-USD uptrend (8/9). Small monthly rebalance buy proposed.",
+        details: {},
+      },
+      {
+        id: 87,
+        cycle: "daily",
+        ran_at: iso(12 * 3600_000),
+        symbol: "ETH-USD",
+        target_weight: "0.22",
+        current_weight: "0.178",
+        action: "none",
+        reason: "ETH-USD uptrend (7/9). Inside 20% rebalance band; hold.",
+        details: {},
+      },
+    ],
+    "/api/plans": [
+      {
+        id: 42,
+        sleeve: "trend",
+        symbol: "BTC-USD",
+        side: "buy",
+        status: "pending",
+        reference_price: "96150",
+        target_weight: "0.42",
+        size_fraction: "1.0",
+        entry_orders: [
+          { side: "buy", type: "limit", price: "95880", stop_price: null, quantity: "0.006", market_after_seconds: 90 },
+        ],
+        stop_price: "87200",
+        worst_case_loss: "52.40",
+        est_fees: "1.15",
+        rationale: "BTC remains in uptrend (8/9); small rebalance buy inside monthly band.",
+        expires_at: new Date(Date.now() + 4 * 3600_000).toISOString(),
+        decided_at: null,
+        decision_id: 91,
+        created_at: iso(50 * 60_000),
+      },
+    ],
+    "/api/positions": spot.map((p, index) => ({
+      asset: p.symbol.replace("-USD", ""),
+      symbol: p.symbol,
+      quantity: p.quantity,
+      price: p.mark_price,
+      value_usd: p.value_usd,
+      share: p.weight,
+      avg_cost: p.entry_price,
+      unrealised_gain_usd: p.unrealized_pnl_usd,
+      stop_price: p.stop_price,
+      plan_id: index + 20,
+      resting_orders: [],
+    })),
+    "/api/orders/open": [],
+    "/api/funding": { rates: [], t_bill_rate: 0.041 },
+    "/api/activity": [
+      { time: iso(4 * 60_000), kind: "decision", ref_id: 91, text: "BTC $96,150 · ETH $3,410. Stops clear; no action.", details: {} },
+      { time: iso(12 * 3600_000), kind: "decision", ref_id: 88, text: "BTC-USD uptrend (8/9). Inside 20% rebalance band; hold 42%.", details: {} },
+      { time: iso(26 * 3600_000), kind: "fill", ref_id: 77, text: "IBIT put_credit marked at $0.16 debit; 68% to 50% TP.", details: {} },
+    ],
+    "/api/reports/equity": makeSeries(9800, 612).map((p, i) => ({
+      time: `${p.day}T00:05:00Z`,
+      account: p.equity_usd,
+      cash: (4100 - i * 8).toFixed(2),
+      btc: (9600 + i * 24).toFixed(2),
+      btc_eth: (9850 + i * 19).toFixed(2),
+    })),
+    "/api/reports/summary": {
+      from_at: day(30 * 24 * 3600_000),
+      to_at: day(0),
+      return_pct: 0.0412,
+      worst_drop_pct: -0.036,
+      fees_usd: "39.56",
+      vetoes: { plans: 2, shadow_fills: 3, result_usd: "74.20" },
+      paper_vs_backtest_gap_pp: 0.4,
+    },
+    "/api/reports/weekly": [],
+    "/api/digests": [],
+    "/api/shadow": { sleeves: [] },
+    "/api/subsidy": {
+      mode: "paper",
+      status: "active",
+      reason: "Volume booster active inside ADX and daily-cap gates.",
+      trailing_30d_volume_usd: "5200",
+      today_booster_volume_usd: "180",
+      booster_trades_30d: 34,
+      booster_volume_30d_usd: "5200",
+      booster_fees_30d_usd: "4.16",
+      tier: "Tier 1 → 2",
+      maker_bps: 8,
+      taker_bps: 10,
+      target_volume_usd: "10000",
+      remaining_to_target_usd: "4800",
+      progress_pct: 0.52,
+      daily_cap_usd: "350",
+      adx: 18.4,
+      adx_max: 25,
+      open_orders_usd: "140",
+      booster_net_pnl_30d_usd: "6.04",
+      expiring_5d_volume_usd: "2500",
+      projected_30d_volume_usd: "7900",
+      gates: [
+        { name: "ADX", passed: true, detail: "18.4 < 25" },
+        { name: "Net PnL", passed: true, detail: "+$6.04" },
+      ],
+      recent_fills: [
+        { time: iso(90 * 60_000), side: "buy", price: "96100", quantity: "0.001", notional_usd: "96.10", fee_usd: "0.08", pnl_usd: "0.11" },
+        { time: iso(3 * 3600_000), side: "sell", price: "96180", quantity: "0.001", notional_usd: "96.18", fee_usd: "0.08", pnl_usd: "0.19" },
+      ],
+    },
+    "/api/settings": [],
+    "/api/backtests/presets": { presets: {} },
+    "/api/backtest/factors/presets": { factors: [], presets: {} },
+  };
+}
+
+let cache: Record<string, unknown> | null = null;
+
+export function demoFixtureResponse<T>(path: string): T | undefined {
+  if (!import.meta.env.DEV) return undefined;
+  if (typeof window === "undefined" || !window.location.search.includes("fixture=demo")) {
+    return undefined;
+  }
+  cache ??= fixtureData();
+  const [clean, queryString] = path.split("?");
+  if (clean === "/api/decisions" && Array.isArray(cache[clean])) {
+    const cycle = new URLSearchParams(queryString ?? "").get("cycle");
+    const rows = cache[clean] as { cycle?: string }[];
+    return (cycle ? rows.filter((row) => row.cycle === cycle) : rows) as T;
+  }
+  if (clean in cache) return cache[clean] as T;
+  const collection = Object.keys(cache)
+    .filter((key) => clean.startsWith(`${key}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!collection) return undefined;
+  const rows = cache[collection];
+  return (Array.isArray(rows) ? rows[0] : rows) as T;
+}

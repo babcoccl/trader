@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "./api/client";
-import { StatusStrip } from "./components/StatusStrip";
+import { TopBar } from "./components/TopBar";
 import { Activity } from "./pages/Activity";
 import { Approvals } from "./pages/Approvals";
 import { Backtest } from "./pages/Backtest";
@@ -12,12 +12,17 @@ import { Reports } from "./pages/Reports";
 import { Rules } from "./pages/Rules";
 import { Shadow } from "./pages/Shadow";
 
-const TABS = ["Overview", "Approvals", "Rules", "Shadow", "Positions", "Activity", "Reports", "Backtest", "Controls"] as const;
-type Tab = (typeof TABS)[number];
+type Tab =
+  | "Command"
+  | "Strategies"
+  | "Approvals"
+  | "Regime & Rules"
+  | "Journal"
+  | "Backtest Lab"
+  | "Controls";
 
-function ComingSoon({ name }: { name: string }) {
-  return <p className="muted">{name}: coming in spec 3.x.</p>;
-}
+const OPERATIONAL_TABS: Tab[] = ["Command", "Strategies", "Approvals", "Regime & Rules", "Journal"];
+const UTILITY_TABS: Tab[] = ["Backtest Lab", "Controls"];
 
 function Login({ onSuccess }: { onSuccess: () => void }) {
   const [password, setPassword] = useState("");
@@ -58,61 +63,91 @@ function Login({ onSuccess }: { onSuccess: () => void }) {
   );
 }
 
+function NavTab({
+  tab,
+  active,
+  count,
+  onSelect,
+}: {
+  tab: Tab;
+  active: boolean;
+  count?: number;
+  onSelect: (tab: Tab) => void;
+}) {
+  return (
+    <button
+      className={`nav__tab ${active ? "nav__tab--active" : ""}`}
+      aria-current={active ? "page" : undefined}
+      onClick={() => onSelect(tab)}
+    >
+      {tab}
+      {count !== undefined && count > 0 ? <span className="nav__count">{count}</span> : null}
+    </button>
+  );
+}
+
 export function App() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<Tab>("Overview");
+  const [tab, setTab] = useState<Tab>("Command");
   const session = useQuery({
     queryKey: ["status"],
     queryFn: api.status,
     retry: false,
   });
 
-  if (session.isLoading) return <p>Loading…</p>;
+  if (session.isLoading) return <p className="boot-message">Loading…</p>;
   if (session.isError) {
     const is401 = session.error instanceof ApiError && session.error.status === 401;
-    if (!is401) return <p>Could not reach the API. Is it running?</p>;
+    if (!is401) return <p className="boot-message">Could not reach the API. Is it running?</p>;
     return <Login onSuccess={() => void queryClient.invalidateQueries()} />;
   }
 
+  const pendingPlans = session.data?.pending_plans ?? 0;
+
   return (
-    <div className="shell">
-      <header className="shell__header">
-        <h1>Trader</h1>
-        <span className="muted">{session.data?.mode} mode</span>
-      </header>
-      <StatusStrip />
-      <nav className="tabs">
-        {TABS.map((t) => (
-          <button
-            key={t}
-            className={`tab ${tab === t ? "tab--active" : ""}`}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
-      </nav>
-      <main>
-        {tab === "Overview" ? (
+    <div className="app-shell">
+      <TopBar />
+      <div className="navwrap">
+        <nav className="nav" aria-label="Primary navigation">
+          <div className="nav__group">
+            {OPERATIONAL_TABS.map((item) => (
+              <NavTab
+                key={item}
+                tab={item}
+                active={tab === item}
+                count={item === "Approvals" ? pendingPlans : undefined}
+                onSelect={setTab}
+              />
+            ))}
+          </div>
+          <div className="nav__group">
+            {UTILITY_TABS.map((item) => (
+              <NavTab key={item} tab={item} active={tab === item} onSelect={setTab} />
+            ))}
+          </div>
+        </nav>
+      </div>
+      <main className="workspace">
+        {tab === "Command" ? (
           <Overview />
+        ) : tab === "Strategies" ? (
+          <>
+            <Positions />
+            <Shadow />
+          </>
         ) : tab === "Approvals" ? (
           <Approvals />
-        ) : tab === "Rules" ? (
+        ) : tab === "Regime & Rules" ? (
           <Rules />
-        ) : tab === "Shadow" ? (
-          <Shadow />
-        ) : tab === "Positions" ? (
-          <Positions />
-        ) : tab === "Activity" ? (
-          <Activity />
-        ) : tab === "Reports" ? (
-          <Reports />
-        ) : tab === "Backtest" ? (
+        ) : tab === "Journal" ? (
+          <>
+            <Activity />
+            <Reports />
+          </>
+        ) : tab === "Backtest Lab" ? (
           <Backtest />
-        ) : tab === "Controls" ? (
-          <Controls />
         ) : (
-          <ComingSoon name={tab} />
+          <Controls />
         )}
       </main>
     </div>

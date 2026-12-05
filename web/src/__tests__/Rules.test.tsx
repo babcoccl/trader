@@ -97,6 +97,22 @@ describe("Rules", () => {
     expect(screen.getByText("BREACHED")).toBeInTheDocument();
   });
 
+  it("does not claim the Davey quit-point is safe before any options mark", async () => {
+    rulesMock.mockResolvedValue(makeRulesOut());
+    strategiesMock.mockResolvedValue(
+      makeStrategiesOut({
+        strategies: [
+          makeStrategiesOut().strategies[0],
+          makeOptionsStrategy({ drawdown_pct: null }),
+        ],
+      }),
+    );
+    renderRules();
+
+    expect(await screen.findByText("NO DATA")).toBeInTheDocument();
+    expect(screen.queryByText("SAFE")).not.toBeInTheDocument();
+  });
+
   it("keeps the compact five-minute check and fixed settings surfaces", async () => {
     mockBase();
     renderRules();

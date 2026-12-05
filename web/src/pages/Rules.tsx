@@ -123,6 +123,7 @@ function VolatilityGate({ strategy }: { strategy: StrategyOut | undefined }) {
   const percentile = normalizedPercent(strategy?.gate.dvol_pct);
   const passed = strategy?.gate.dvol_gate_passed === true;
   const quitBreached = strategy?.gate.quit_dd_breached === true;
+  const quitKnown = strategy?.drawdown_pct !== null && strategy?.drawdown_pct !== undefined;
   return (
     <section className="card col-4" aria-label="VRP options volatility gate">
       <div className="card__head">
@@ -149,8 +150,8 @@ function VolatilityGate({ strategy }: { strategy: StrategyOut | undefined }) {
       </div>
       <div className="kpi__sub">
         <span>Davey quit-point</span>
-        <span className={`pill ${quitBreached ? "pill--loss" : "pill--gain"}`}>
-          {quitBreached ? "BREACHED" : "SAFE"}
+        <span className={`pill ${quitKnown ? (quitBreached ? "pill--loss" : "pill--gain") : "pill--paper"}`}>
+          {quitKnown ? (quitBreached ? "BREACHED" : "SAFE") : "NO DATA"}
         </span>
       </div>
       {strategy?.gate.note ? <div className="dim mono vol-gate__note">{strategy.gate.note}</div> : null}

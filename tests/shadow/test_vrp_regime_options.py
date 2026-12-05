@@ -307,7 +307,6 @@ def test_digest_renders_vrp_regime_options(monkeypatch: pytest.MonkeyPatch) -> N
         MagicMock(all=MagicMock(return_value=[])),  # completed_events
         [],  # completed_plans
         MagicMock(all=MagicMock(return_value=[])),  # alarm_events
-        MagicMock(first=MagicMock(return_value=None)),  # vrp_condor mark
         MagicMock(first=MagicMock(return_value=mark)),  # vrp_regime_options mark
         closed_rows,  # vrp_regime_options closed trades
     ]
@@ -321,7 +320,7 @@ def test_digest_renders_vrp_regime_options(monkeypatch: pytest.MonkeyPatch) -> N
     sess.execute.return_value = MagicMock(all=MagicMock(return_value=[]))  # fill_rows
 
     row = digest.build(sess, date(2026, 12, 1))
-    assert "## Options shadow (vrp_regime_options)" in row.body_md
+    assert "## Options paper (vrp_regime_options)" in row.body_md
     assert "QUIT_DD ALERT" in row.body_md
     assert "Equity: $9,080.00" in row.body_md
     stats = row.stats["vrp_regime_options"]

@@ -15,14 +15,15 @@ from sqlalchemy.orm import Session
 
 from trader.core.clock import Clock
 from trader.ledger.models import Event
-from trader.shadow import dip, funding, grid, vrp_condor, vrp_regime_options
+from trader.shadow import vrp_regime_options
 
 log = logging.getLogger(__name__)
 
 # Every module listed here exposes NAME, DESCRIPTION and
-# run(session, clock).
-DAILY: tuple[ModuleType, ...] = (dip, funding, vrp_condor, vrp_regime_options)
-INTRADAY: tuple[ModuleType, ...] = (grid,)
+# run(session, clock). Phase 7 P7.0: only the validated options champion
+# still runs; dip/funding/vrp_condor/grid are retired.
+DAILY: tuple[ModuleType, ...] = (vrp_regime_options,)
+INTRADAY: tuple[ModuleType, ...] = ()
 
 
 def _record_error(

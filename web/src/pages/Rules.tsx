@@ -64,12 +64,16 @@ function HeatMatrix({ asset }: { asset: AssetRulesOut }) {
       <div className="rule-matrix">
         {RULE_ORDER.map(([name, label]) => {
           const rule = ruleFor(asset, name);
+          const missing = rule?.positive !== true && rule?.positive !== false;
           const on = rule?.positive === true;
           return (
-            <div key={name} className={`rule-cell ${on ? "rule-cell--on" : "rule-cell--off"}`}>
+            <div
+              key={name}
+              className={`rule-cell ${missing ? "rule-cell--missing" : on ? "rule-cell--on" : "rule-cell--off"}`}
+            >
               <span className="rule-cell__name">{label}</span>
-              <span className={`rule-cell__dist ${on ? "gain" : "loss"}`}>
-                {signedPct(rule?.distance)}
+              <span className={`rule-cell__dist ${missing ? "muted" : on ? "gain" : "loss"}`}>
+                {missing ? "—" : signedPct(rule?.distance)}
               </span>
             </div>
           );
@@ -103,7 +107,7 @@ function HeatMatrix({ asset }: { asset: AssetRulesOut }) {
                   <td>{rule.label}</td>
                   <td>{rule.positive === null ? "No data" : rule.positive ? "On" : "Off"}</td>
                   <td className="num">{formatPrice(rule.level)}</td>
-                  <td className={`num ${rule.positive ? "gain" : "loss"}`}>{signedPct(rule.distance)}</td>
+                  <td className={`num ${rule.positive === null ? "muted" : rule.positive ? "gain" : "loss"}`}>{signedPct(rule.distance)}</td>
                 </tr>
               ))}
             </tbody>

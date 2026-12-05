@@ -1292,6 +1292,11 @@ table.blotter tbody tr:hover { background: rgba(148, 163, 184, 0.04); }
   border-color: rgba(244, 63, 94, 0.3);
 }
 
+.rule-cell--missing {
+  background: rgba(148, 163, 184, 0.06);
+  border-color: var(--border-subtle);
+}
+
 .rule-cell__name {
   font-family: var(--font-mono);
   font-size: 10px;

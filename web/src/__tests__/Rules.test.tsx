@@ -43,7 +43,8 @@ describe("Rules", () => {
     const cells = container.querySelectorAll(".rule-cell");
     expect(cells).toHaveLength(18);
     expect(container.querySelectorAll(".rule-cell--on")).toHaveLength(4);
-    expect(container.querySelectorAll(".rule-cell--off")).toHaveLength(14);
+    expect(container.querySelectorAll(".rule-cell--off")).toHaveLength(12);
+    expect(container.querySelectorAll(".rule-cell--missing")).toHaveLength(2);
     for (const label of ["SMA 50", "SMA 100", "SMA 200", "MOM 30", "MOM 90", "MOM 180", "BRK 20", "BRK 55", "BRK 100"]) {
       expect(screen.getAllByText(label)).toHaveLength(2);
     }

@@ -43,7 +43,7 @@ const strategiesFixture = {
   strategies: [
     {
       sleeve_type: "options",
-      gate: { dvol: 54.2, dvol_pct: 68 },
+      gate: { dvol: 0.542, dvol_pct: 0.68 },
     },
   ],
 } as unknown as StrategiesOut;

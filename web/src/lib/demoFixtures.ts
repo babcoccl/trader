@@ -232,8 +232,8 @@ function makeStrategies(): StrategiesOut {
         gate: {
           regime: "uptrend",
           rules_positive: 8,
-          dvol: 54.2,
-          dvol_pct: 68,
+          dvol: 0.542,
+          dvol_pct: 0.68,
           dvol_gate_passed: true,
           active_structure: "put_credit",
           allowed_now: true,

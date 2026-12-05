@@ -129,6 +129,10 @@ export function TopBar() {
   const optionStrategy = strategies.data?.strategies.find((strategy) => strategy.sleeve_type === "options");
   const dvol = optionStrategy?.gate.dvol;
   const dvolPct = optionStrategy?.gate.dvol_pct;
+  const dvolText =
+    dvol === undefined || dvol === null
+      ? "—"
+      : `${(dvol * 100).toFixed(1)} · P${dvolPct === undefined || dvolPct === null ? "—" : (dvolPct * 100).toFixed(0)}`;
 
   let badge = "RUNNING";
   let problem: string | null = null;
@@ -166,7 +170,7 @@ export function TopBar() {
           <div className="telemetry" aria-label="Live telemetry">
             <span className={`chip ${stale.length > 0 ? "chip--problem" : ""}`}>HB <strong>{heartbeat}</strong></span>
             <span className={`chip ${btcText.includes("UPTREND") ? "chip--gain" : ""}`}>BTC <strong>{btcText}</strong></span>
-            <span className="chip">DVOL <strong>{dvol === undefined || dvol === null ? "—" : `${dvol.toFixed(1)} · P${dvolPct?.toFixed(0) ?? "—"}`}</strong></span>
+            <span className="chip">DVOL <strong>{dvolText}</strong></span>
             <span className="chip">DD <strong className={s.drawdown <= s.halt_at ? "gain" : "loss"}>{(-Math.abs(s.drawdown) * 100).toFixed(1)}%</strong> <span className="dim">/ -35%</span></span>
             <span className={`chip ${stateClass}`} title={problem ?? undefined}><strong>{badge}</strong>{problem ? <span>{problem}</span> : null}</span>
           </div>

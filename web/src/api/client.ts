@@ -2,7 +2,7 @@
 // Money and quantities are JSON strings (NUMERIC(38,18) on the wire);
 // timestamps are ISO 8601 UTC strings.
 
-import { demoFixtureResponse } from "../lib/demoFixtures";
+import { demoFixtureActive, demoFixtureResponse } from "../lib/demoFixtures";
 
 export interface ServiceStatus {
   name: string;
@@ -590,7 +590,11 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  if (!init?.method || init.method === "GET") {
+  const method = init?.method?.toUpperCase() ?? "GET";
+  if (demoFixtureActive() && method !== "GET") {
+    throw new ApiError(405, "Demo fixture mode is read-only; no mutation was sent.");
+  }
+  if (method === "GET") {
     const fixture = demoFixtureResponse<T>(path);
     if (fixture !== undefined) return fixture;
   }

@@ -486,11 +486,16 @@ function fixtureData(): Record<string, unknown> {
 
 let cache: Record<string, unknown> | null = null;
 
+export function demoFixtureActive(): boolean {
+  return Boolean(
+    import.meta.env.DEV &&
+      typeof window !== "undefined" &&
+      window.location.search.includes("fixture=demo"),
+  );
+}
+
 export function demoFixtureResponse<T>(path: string): T | undefined {
-  if (!import.meta.env.DEV) return undefined;
-  if (typeof window === "undefined" || !window.location.search.includes("fixture=demo")) {
-    return undefined;
-  }
+  if (!demoFixtureActive()) return undefined;
   cache ??= fixtureData();
   const [clean, queryString] = path.split("?");
   if (clean === "/api/decisions" && Array.isArray(cache[clean])) {

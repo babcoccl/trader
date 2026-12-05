@@ -1054,6 +1054,297 @@ button.link,
   font-size: 11px;
 }
 
+/* P7.3 unified strategy, rules, journal, and inspector surfaces. */
+.seg {
+  display: inline-flex;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.seg button.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  margin-right: 5px;
+  flex: 0 0 auto;
+}
+
+.table-wrap { overflow-x: auto; }
+
+table.blotter {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+table.blotter th {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-default);
+  white-space: nowrap;
+}
+
+table.blotter th.num { text-align: right; }
+
+table.blotter td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+table.blotter td.num { text-align: right; }
+table.blotter tbody tr:hover { background: rgba(148, 163, 184, 0.04); }
+
+.sleeve-card__metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sleeve-card__metrics--four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.strategy-card { gap: 12px; }
+
+.strategy-card__badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.strategy-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.strategy-subsection__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.empty-state {
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  font-size: 12px;
+}
+
+.funding-watch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.flat-option {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.chart-frame {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 12px;
+  min-width: 0;
+}
+
+.chart-legend {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.strategy-chart__sub,
+.rules-page__sub { font-size: 11px; }
+
+.inspector-drawer {
+  position: fixed;
+  top: 76px;
+  right: 18px;
+  bottom: 18px;
+  width: min(390px, calc(100vw - 36px));
+  z-index: 24;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.48);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.inspector-drawer__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 10px;
+}
+
+.inspector-drawer__rationale {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.asset-rule-block {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.asset-rule-block:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.asset-rule-block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rule-matrix {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.rule-cell {
+  min-height: 46px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  text-align: center;
+}
+
+.rule-cell--on {
+  background: rgba(16, 185, 129, 0.13);
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.rule-cell--off {
+  background: rgba(244, 63, 94, 0.09);
+  border-color: rgba(244, 63, 94, 0.3);
+}
+
+.rule-cell--missing {
+  background: rgba(148, 163, 184, 0.06);
+  border-color: var(--border-subtle);
+}
+
+.rule-cell__name {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.rule-cell__dist {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.rule-detail summary {
+  cursor: pointer;
+  color: var(--accent-primary);
+  font-size: 12px;
+}
+
+.vol-gate__routing {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.vol-gate__note { font-size: 11px; }
+
+.journal-bar {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.approval-guards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 9px 10px;
+}
+
+.approval-guards__drift { justify-self: end; }
+
 @media (max-width: 1080px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .col-8,
@@ -1061,6 +1352,9 @@ button.link,
   .col-6,
   .col-5,
   .col-4 { grid-column: span 12; }
+  .rule-matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .approval-guards { grid-template-columns: 1fr; }
+  .approval-guards__drift { justify-self: start; }
 }
 
 @media (max-width: 760px) {

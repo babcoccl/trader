@@ -65,7 +65,9 @@ describe("Reports", () => {
 
     expect(screen.getByText("Scorecards")).toBeInTheDocument();
     expect(screen.getByText(/3 denied, expired or voided/)).toBeInTheDocument();
-    expect(screen.getByText(/News view/)).toBeInTheDocument();
+    expect(screen.getByText(/5 counterfactual fills/)).toBeInTheDocument();
+    expect(screen.queryByText(/News view/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Shadow mode/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Promotion gate/)).toBeInTheDocument();
 
     expect(screen.getByText("Weekly paper reports")).toBeInTheDocument();

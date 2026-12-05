@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, type ActivityItem, type PlanOut, type PositionOut } from "../api/client";
+import { LimitGauge } from "../components/primitives/LimitGauge";
 import { countdown, pct, usd } from "../lib/time";
 
 const SIZES = [
@@ -54,7 +55,14 @@ function PlanCard({ plan, now }: { plan: PlanOut; now: Date }) {
 
   const equity = Number(status.data?.equity_usd ?? 0);
   const invested = status.data?.invested_fraction ?? 0;
-  const expired = Date.parse(plan.expires_at) <= now.getTime();
+  const expiresMs = Date.parse(plan.expires_at);
+  const createdMs = Date.parse(plan.created_at);
+  const expired = expiresMs <= now.getTime();
+  const expiryWindow = Math.max(1, expiresMs - createdMs);
+  const expiryElapsedPct = Math.max(
+    0,
+    Math.min(100, ((now.getTime() - createdMs) / expiryWindow) * 100),
+  );
   const busy = approve.isPending || deny.isPending;
   const amount = notional(plan, size);
   const worst = Number(plan.worst_case_loss) * size;
@@ -114,6 +122,16 @@ function PlanCard({ plan, now }: { plan: PlanOut; now: Date }) {
         <span className={`badge ${expired ? "badge--red" : "badge--amber"}`}>
           {expired ? "Expired" : `Waiting for you, expires ${countdown(plan.expires_at, now)}`}
         </span>
+      </div>
+      <div className="approval-guards">
+        <LimitGauge
+          label="6h approval expiry"
+          valueText={expired ? "EXPIRED" : countdown(plan.expires_at, now).replace(/^in /, "")}
+          pct={expiryElapsedPct}
+          fillColor={expiryElapsedPct > 80 ? "var(--accent-loss)" : "var(--accent-warn)"}
+          tickPct={100}
+        />
+        <span className="pill pill--warn approval-guards__drift">VOID AT ±2.0% DRIFT</span>
       </div>
       <p className="plan-card__rationale">{plan.rationale}</p>
       <KV rows={rows} />

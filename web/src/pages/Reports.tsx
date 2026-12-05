@@ -78,16 +78,12 @@ export function Reports() {
                   ? "No denied, expired or voided plans yet."
                   : `${s.vetoes.plans} denied, expired or voided; ${
                       s.vetoes.shadow_fills
-                    } shadow fills${
+                    } counterfactual fills${
                       s.vetoes.result_usd === null
                         ? "."
                         : `; would-have-been result ${usd(s.vetoes.result_usd)}.`
                     }`}
               </td>
-            </tr>
-            <tr>
-              <td className="muted">News view</td>
-              <td>Shadow mode: nothing scored yet. Not allowed to change sizes.</td>
             </tr>
             <tr>
               <td className="muted">Promotion gate</td>

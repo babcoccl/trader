@@ -11,13 +11,17 @@ function day(msAgo: number): string {
 }
 
 function makeSeries(start: number, drift: number, days = 30) {
-  return Array.from({ length: days }, (_, i) => {
+  const equities = Array.from({ length: days }, (_, i) => {
     const wave = Math.sin(i / 3.2) * 90 + Math.cos(i / 5.1) * 45;
-    const equity = start + (i / (days - 1)) * drift + wave;
+    return start + (i / (days - 1)) * drift + wave;
+  });
+  let peak = equities[0];
+  return equities.map((equity, i) => {
+    peak = Math.max(peak, equity);
     return {
       day: day((days - 1 - i) * 24 * 3600_000),
       equity_usd: equity.toFixed(2),
-      drawdown_pct: -Math.max(0, (10580 - equity) / 10580),
+      drawdown_pct: equity / peak - 1,
     };
   });
 }
@@ -34,13 +38,16 @@ function ruleSet(positiveCount: number) {
     ["breakout55", "55-day breakout"],
     ["breakout100", "100-day breakout"],
   ] as const;
-  return names.map(([name, label], i) => ({
-    name,
-    label,
-    positive: i < positiveCount,
-    level: 88000 + i * 900,
-    distance: 0.015 + i * 0.004,
-  }));
+  return names.map(([name, label], i) => {
+    const positive = i < positiveCount;
+    return {
+      name,
+      label,
+      positive,
+      level: 88000 + i * 900,
+      distance: (positive ? 1 : -1) * (0.015 + i * 0.004),
+    };
+  });
 }
 
 const demoStatus: StatusOut = {
@@ -216,8 +223,8 @@ function makeStrategies(): StrategiesOut {
         return_pct: 0.0506,
         drawdown_pct: -0.008,
         worst_drawdown_pct: -0.031,
-        risk_limit_pct: -0.20,
-        risk_headroom_pct: 0.192,
+        risk_limit_pct: -0.086,
+        risk_headroom_pct: 0.078,
         closed_trades: 5,
         winning_trades: 4,
         fees_usd: "8.14",
@@ -261,9 +268,9 @@ function makeStrategies(): StrategiesOut {
             ],
             credit_per_unit: 0.5,
             mtm_debit_per_unit: 0.16,
-            max_risk_pct: 5,
+            max_risk_pct: 0.05,
             tp_target_pct: 50,
-            tp_progress_pct: 68,
+            tp_progress_pct: 0.68,
             opened_at: iso(3 * 24 * 3600_000),
           },
         ],
@@ -277,7 +284,7 @@ function makeStrategies(): StrategiesOut {
             pnl_usd: "48.20",
             exit_reason: "take_profit",
             structure: "put_credit",
-            dvol_entry: 57.8,
+            dvol_entry: 0.578,
           },
           {
             symbol: "IBIT",
@@ -288,7 +295,7 @@ function makeStrategies(): StrategiesOut {
             pnl_usd: "61.50",
             exit_reason: "expiry",
             structure: "iron_condor",
-            dvol_entry: 61.3,
+            dvol_entry: 0.613,
           },
         ],
         series: optionsSeries,
@@ -408,7 +415,7 @@ function fixtureData(): Record<string, unknown> {
         created_at: iso(50 * 60_000),
       },
     ],
-    "/api/positions": spot.map((p, index) => ({
+    "/api/positions": spot.map((p) => ({
       asset: p.symbol.replace("-USD", ""),
       symbol: p.symbol,
       quantity: p.quantity,
@@ -418,11 +425,37 @@ function fixtureData(): Record<string, unknown> {
       avg_cost: p.entry_price,
       unrealised_gain_usd: p.unrealized_pnl_usd,
       stop_price: p.stop_price,
-      plan_id: index + 20,
+      plan_id: 42,
       resting_orders: [],
     })),
-    "/api/orders/open": [],
-    "/api/funding": { rates: [], t_bill_rate: 0.041 },
+    "/api/orders/open": [
+      {
+        id: 77,
+        client_order_id: "42-1",
+        symbol: "BTC-USD",
+        side: "buy",
+        type: "limit",
+        price: "95880",
+        stop_price: null,
+        quantity: "0.006",
+        status: "open",
+        plan_id: 42,
+        created_at: iso(48 * 60_000),
+      },
+    ],
+    "/api/funding": {
+      rates: [
+        {
+          symbol: "BTC-USD",
+          venue: "coinbase_perp",
+          time: iso(42 * 60_000),
+          rate: "0.0001",
+          interval_hours: 8,
+          annual_rate: "0.1095",
+        },
+      ],
+      t_bill_rate: 0.041,
+    },
     "/api/activity": [
       { time: iso(4 * 60_000), kind: "decision", ref_id: 91, text: "BTC $96,150 · ETH $3,410. Stops clear; no action.", details: {} },
       { time: iso(12 * 3600_000), kind: "decision", ref_id: 88, text: "BTC-USD uptrend (8/9). Inside 20% rebalance band; hold 42%.", details: {} },
@@ -446,7 +479,6 @@ function fixtureData(): Record<string, unknown> {
     },
     "/api/reports/weekly": [],
     "/api/digests": [],
-    "/api/shadow": { sleeves: [] },
     "/api/subsidy": {
       mode: "paper",
       status: "active",

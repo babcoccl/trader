@@ -68,9 +68,9 @@ function optionPosition(overrides: Partial<StrategyPositionOut> = {}): StrategyP
     ],
     credit_per_unit: 0.5,
     mtm_debit_per_unit: 0.16,
-    max_risk_pct: 5,
-    tp_target_pct: 50,
-    tp_progress_pct: 68,
+    max_risk_pct: 0.05,
+    tp_target_pct: 0.5,
+    tp_progress_pct: 0.68,
     opened_at: "2026-12-01T00:05:00Z",
     ...overrides,
   };
@@ -176,7 +176,11 @@ function makeStrategiesOut(flatOptions = false): StrategiesOut {
           }),
         ],
         recent_closed: [],
-        series: [],
+        series: series.map((point) => ({
+          day: point.day,
+          equity_usd: point.spot_equity_usd ?? "0",
+          drawdown_pct: -0.011,
+        })),
       },
       {
         id: "vrp_regime_options",
@@ -218,7 +222,11 @@ function makeStrategiesOut(flatOptions = false): StrategiesOut {
         },
         open_positions: flatOptions ? [] : [optionPosition()],
         recent_closed: [],
-        series: [],
+        series: series.map((point) => ({
+          day: point.day,
+          equity_usd: point.options_equity_usd ?? "0",
+          drawdown_pct: -0.008,
+        })),
       },
     ],
   };
@@ -251,22 +259,20 @@ function makeSubsidy(): SubsidyOut {
       { name: "ADX", passed: true, detail: "18.4 < 25" },
       { name: "Daily Cap", passed: true, detail: "$180 / $350" },
     ],
-    recent_fills: [
-      {
-        time: "2026-12-04T18:00:00Z",
-        side: "buy",
-        price: "96100",
-        quantity: "0.001",
-        notional_usd: "96.10",
-        fee_usd: "0.08",
-        pnl_usd: "0.11",
-      },
-    ],
+    recent_fills: Array.from({ length: 6 }, (_, index) => ({
+      time: `2026-12-04T${18 - index}:00:00Z`,
+      side: index % 2 === 0 ? "buy" : "sell",
+      price: (96100 - index).toFixed(0),
+      quantity: "0.001",
+      notional_usd: (96.1 - index / 100).toFixed(2),
+      fee_usd: "0.08",
+      pnl_usd: "0.11",
+    })),
   };
 }
 
 function mockBase(flatOptions = false) {
-  statusMock.mockResolvedValue(makeStatus());
+  statusMock.mockResolvedValue(makeStatus({ drawdown: 0.014, halt_at: 0.35 }));
   strategiesMock.mockResolvedValue(makeStrategiesOut(flatOptions));
   decisionsMock.mockResolvedValue(
     Array.from({ length: 6 }, (_, index) =>
@@ -375,6 +381,8 @@ describe("Overview command center", () => {
     expect(screen.getByText(/10Δ LP/)).toBeInTheDocument();
     expect(screen.getByText(/20Δ SP/)).toBeInTheDocument();
     expect(screen.getByText("Net Credit")).toBeInTheDocument();
+    expect(screen.getAllByText(/5\.0%/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/68% reached/)).toBeInTheDocument();
     first.unmount();
 
     mockBase(true);
@@ -403,5 +411,6 @@ describe("Overview command center", () => {
     expect(screen.getByText(/✓ ADX: 18\.4 < 25/)).toBeInTheDocument();
     expect(screen.getByText(/✓ Daily Cap: \$180 \/ \$350/)).toBeInTheDocument();
     expect(screen.getByText(/Expiring 5d: \$2,500/)).toBeInTheDocument();
+    expect(screen.getByText("$96.05")).toBeInTheDocument();
   });
 });

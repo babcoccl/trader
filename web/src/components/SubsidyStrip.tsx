@@ -238,7 +238,7 @@ export function SubsidyStrip({
                       </tr>
                     </thead>
                     <tbody>
-                      {subsidy.recent_fills.slice(0, 5).map((fill, index) => (
+                      {subsidy.recent_fills.map((fill, index) => (
                         <tr key={`${fill.time}-${index}`}>
                           <td>{fill.time.slice(5, 16).replace("T", " ")}Z</td>
                           <td>{fill.side}</td>

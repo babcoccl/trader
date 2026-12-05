@@ -184,7 +184,7 @@ type ChartRow = {
   combined: number | null;
   spot: number | null;
   options: number | null;
-  drawdown: number;
+  drawdown: number | null;
   btc: number | null;
   btcEth: number | null;
   coneP50: number | null;
@@ -253,7 +253,10 @@ function filterSeries(series: PortfolioSeriesPointOut[], window: ChartWindow): P
   return series.filter((point) => Date.parse(`${point.day}T00:00:00Z`) >= cutoff);
 }
 
-function chartRows(series: PortfolioSeriesPointOut[]): ChartRow[] {
+function chartRows(
+  series: PortfolioSeriesPointOut[],
+  optionsDrawdownByDay: ReadonlyMap<string, number>,
+): ChartRow[] {
   return series.map((point) => {
     const p10 = numberOrNull(point.cone_p10_usd);
     const p90 = numberOrNull(point.cone_p90_usd);
@@ -262,7 +265,7 @@ function chartRows(series: PortfolioSeriesPointOut[]): ChartRow[] {
       combined: numberOrNull(point.combined_equity_usd),
       spot: numberOrNull(point.spot_equity_usd),
       options: numberOrNull(point.options_equity_usd),
-      drawdown: point.drawdown_pct * 100,
+      drawdown: optionsDrawdownByDay.get(point.day) ?? null,
       btc: numberOrNull(point.btc_benchmark_usd),
       btcEth: numberOrNull(point.btc_eth_benchmark_usd),
       coneP50: numberOrNull(point.cone_p50_usd),
@@ -277,11 +280,15 @@ function moneyTick(value: number): string {
 
 function allocationSegments(strategy: StrategyOut) {
   const spots = strategy.open_positions.filter((position) => position.kind === "spot");
-  const current = strategy.current_weight ?? strategy.target_weight;
+  const sleeveEquity = Number(strategy.equity_usd ?? 0);
   const weights = { BTC: 0, ETH: 0 };
   for (const position of spots) {
     const asset = position.symbol.split("-")[0] as "BTC" | "ETH";
-    if (asset in weights && current > 0) weights[asset] += (position.weight ?? 0) / current;
+    const sleeveWeight =
+      position.value_usd !== null && sleeveEquity > 0
+        ? Number(position.value_usd) / sleeveEquity
+        : (position.weight ?? 0);
+    if (asset in weights) weights[asset] += sleeveWeight;
   }
   const cash = Math.max(0, 1 - weights.BTC - weights.ETH);
   return [
@@ -418,6 +425,10 @@ function normalizedOptionPosition(position: StrategyPositionOut): StrategyPositi
       position.tp_progress_pct === null || position.tp_progress_pct === undefined
         ? null
         : normalizedPercent(position.tp_progress_pct),
+    max_risk_pct:
+      position.max_risk_pct === null || position.max_risk_pct === undefined
+        ? null
+        : normalizedPercent(position.max_risk_pct),
   };
 }
 
@@ -447,10 +458,18 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
   });
   const subsidy = useQuery({ queryKey: ["subsidy"], queryFn: api.subsidy, refetchInterval: 15_000 });
 
-  const rows = useMemo(
-    () => chartRows(filterSeries(strategiesQuery.data?.portfolio.series ?? [], chartWindow)),
-    [strategiesQuery.data, chartWindow],
-  );
+  const rows = useMemo(() => {
+    const strategiesData = strategiesQuery.data;
+    const optionsSeries =
+      strategiesData?.strategies.find((strategy) => strategy.sleeve_type === "options")?.series ?? [];
+    const optionsDrawdownByDay = new Map(
+      optionsSeries.map((point) => [point.day, point.drawdown_pct * 100] as const),
+    );
+    return chartRows(
+      filterSeries(strategiesData?.portfolio.series ?? [], chartWindow),
+      optionsDrawdownByDay,
+    );
+  }, [strategiesQuery.data, chartWindow]);
 
   if (status.isLoading || strategiesQuery.isLoading) return <p>Loading…</p>;
   if (status.isError || !status.data) return <p>Could not load status.</p>;
@@ -465,7 +484,10 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
   const optionsWeight = portfolio.actual_weights[options?.id ?? "vrp_regime_options"] ?? options?.current_weight ?? 0;
   const incubationPct = normalizedPercent(portfolio.incubation.progress_pct);
   const incubationState =
-    portfolio.incubation.status === "ready" ? "READY" : portfolio.in_incubation_cone === false ? "WATCH" : "IN CONE";
+    portfolio.incubation.status === "ready" ? "READY" : portfolio.in_incubation_cone === true ? "IN CONE" : "WATCH";
+  const spotDrawdownPct = -Math.abs(status.data.drawdown);
+  const spotHaltPct = -Math.abs(status.data.halt_at);
+  const spotHaltBreached = status.data.halted || status.data.drawdown >= status.data.halt_at;
   const openSpotPositions = (spot?.open_positions ?? []).filter((position) => position.kind === "spot");
   const optionCycle = (options?.open_positions ?? []).find((position) => position.kind === "option_cycle");
   const lastDecisions = recent.data ?? [];
@@ -541,14 +563,14 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
         <section className="card card--compact">
           <div className="card__head">
             <span className="card__label">Guardrails &amp; Headroom</span>
-            <span className={`pill ${portfolio.drawdown_pct !== null && portfolio.drawdown_pct <= portfolio.halt_limit_pct ? "pill--loss" : "pill--gain"}`}>
-              {portfolio.drawdown_pct !== null && portfolio.drawdown_pct <= portfolio.halt_limit_pct ? "HALT" : "SAFE"}
+            <span className={`pill ${spotHaltBreached ? "pill--loss" : "pill--gain"}`}>
+              {spotHaltBreached ? "HALT" : "SAFE"}
             </span>
           </div>
           <LimitGauge
             label="Spot DD"
-            valueText={`${pctFraction(portfolio.drawdown_pct)} / ${pctFraction(portfolio.halt_limit_pct)}`}
-            pct={Math.abs((portfolio.drawdown_pct ?? 0) / portfolio.halt_limit_pct) * 100}
+            valueText={`${pctFraction(spotDrawdownPct)} / ${pctFraction(spotHaltPct)}`}
+            pct={status.data.halt_at === 0 ? 0 : Math.abs(status.data.drawdown / status.data.halt_at) * 100}
             fillColor="var(--accent-spot)"
             tickPct={100}
           />
@@ -573,7 +595,13 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
           badge={<span className={`pill ${incubationState === "READY" || incubationState === "IN CONE" ? "pill--gain" : "pill--warn"}`}>{incubationState}</span>}
           footer={
             <>
-              <span>{portfolio.in_incubation_cone === false ? "Outside P10–P90 band" : "Inside P10–P90 band"}</span>
+              <span>
+                {portfolio.in_incubation_cone === null
+                  ? "Awaiting P10–P90 history"
+                  : portfolio.in_incubation_cone === false
+                    ? "Outside P10–P90 band"
+                    : "Inside P10–P90 band"}
+              </span>
               <span className="mono">{Math.max(0, portfolio.incubation.target_days - portfolio.incubation.days_elapsed)}d left</span>
             </>
           }
@@ -741,7 +769,7 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
                   <span><span className="swatch" style={{ background: "#a78bfa" }} />VRP Options</span>
                 </>
               ) : (
-                <span><span className="swatch" style={{ background: "#f43f5e" }} />Underwater drawdown vs options quit line</span>
+                <span><span className="swatch" style={{ background: "#f43f5e" }} />Options underwater drawdown vs quit line</span>
               )}
               <span style={{ marginLeft: "auto" }} className="mono dim">
                 Active corr {portfolio.active_correlation_ref >= 0 ? "+" : ""}{portfolio.active_correlation_ref.toFixed(2)} · 180d DD95 {pctFraction(portfolio.cone_dd95_ref)}

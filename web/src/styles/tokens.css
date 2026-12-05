@@ -1,0 +1,53 @@
+/* Frozen Phase 7 Dark Quant Terminal design tokens. */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-canvas: #0b0f14;
+  --bg-surface: #121821;
+  --bg-elevated: #18202c;
+  --bg-hover: #1e2938;
+  --bg-inset: #0e131b;
+
+  /* Borders */
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-default: rgba(148, 163, 184, 0.18);
+  --border-strong: rgba(148, 163, 184, 0.28);
+
+  /* Text */
+  --text-primary: #e6edf3;
+  --text-secondary: #9aa7b8;
+  --text-muted: #64748b;
+
+  /* Semantic Accents */
+  --accent-primary: #38bdf8;
+  --accent-spot: #38bdf8;
+  --accent-options: #a78bfa;
+  --accent-gain: #10b981;
+  --accent-gain-bg: rgba(16, 185, 129, 0.14);
+  --accent-loss: #f43f5e;
+  --accent-loss-bg: rgba(244, 63, 94, 0.14);
+  --accent-warn: #f59e0b;
+  --accent-warn-bg: rgba(245, 158, 11, 0.15);
+
+  /* Mode Framing (PAPER default) */
+  --mode-color: #38bdf8;
+  --mode-bg: rgba(56, 189, 248, 0.14);
+  --mode-border: rgba(56, 189, 248, 0.45);
+
+  /* Typography */
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Geometry */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --container-max: 1360px;
+}
+
+html[data-mode="live"] {
+  --mode-color: #10b981;
+  --mode-bg: rgba(16, 185, 129, 0.16);
+  --mode-border: rgba(16, 185, 129, 0.55);
+}

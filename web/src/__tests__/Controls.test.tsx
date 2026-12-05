@@ -1,14 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Controls } from "../pages/Controls";
-import { makeStatus } from "./fixtures";
+import { makeStatus, makeSubsidy } from "./fixtures";
 
 vi.mock("../api/client", () => ({
   api: {
     status: vi.fn(),
     settings: vi.fn(),
+    subsidy: vi.fn(),
     putSetting: vi.fn(),
     halt: vi.fn(),
     resume: vi.fn(),
@@ -19,6 +20,7 @@ vi.mock("../api/client", () => ({
 const { api } = await import("../api/client");
 const statusMock = vi.mocked(api.status);
 const settingsMock = vi.mocked(api.settings);
+const subsidyMock = vi.mocked(api.subsidy);
 const putSettingMock = vi.mocked(api.putSetting);
 const haltMock = vi.mocked(api.halt);
 const resumeMock = vi.mocked(api.resume);
@@ -53,6 +55,10 @@ function defaultSettings() {
     { key: "auto_approve_max_loss_pct", value: 0.015, updated_at: null },
   ];
 }
+
+beforeEach(() => {
+  subsidyMock.mockResolvedValue(makeSubsidy());
+});
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -305,6 +311,21 @@ describe("Controls", () => {
     await userEvent.selectOptions(select, "true");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(putSettingMock).toHaveBeenCalledWith("subsidy_auto_seed", true);
+  });
+
+  it("renders the expanded Fee-Tier Subsidy diagnostics and ping-pong fills table", async () => {
+    statusMock.mockResolvedValue(makeStatus());
+    settingsMock.mockResolvedValue(defaultSettings());
+    renderControls();
+
+    expect(await screen.findByRole("progressbar", { name: "Fee-tier progress" })).toHaveAttribute(
+      "aria-valuenow",
+      "52",
+    );
+    expect(screen.getByText("Recent Ping-Pong Fills")).toBeInTheDocument();
+    expect(screen.getByText("$96.10")).toBeInTheDocument();
+    expect(screen.getByText("$96.18")).toBeInTheDocument();
+    expect(screen.getByText(/✓ ADX: 18\.4 < 25/)).toBeInTheDocument();
   });
 
   it("shows read-only limits; autonomy and approval expiry have no edit button", async () => {

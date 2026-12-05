@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import { ApiError, api } from "../api/client";
+import { ChartTooltip } from "../components/primitives/ChartTooltip";
 import type {
   BacktestParams,
   BacktestSweepResult,
@@ -869,22 +870,22 @@ export function Backtest() {
                 <div className="card__title">Equity vs benchmark</div>
                 <ResponsiveContainer width="100%" height={280}>
                   <LineChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="timestamp" fontSize={11} />
-                    <YAxis fontSize={11} domain={["auto", "auto"]} />
-                    <Tooltip />
+                    <CartesianGrid stroke="var(--border-subtle)" strokeDasharray="3 3" />
+                    <XAxis dataKey="timestamp" fontSize={11} stroke="var(--text-secondary)" />
+                    <YAxis fontSize={11} domain={["auto", "auto"]} stroke="var(--text-secondary)" />
+                    <Tooltip content={<ChartTooltip />} />
                     <Line
                       type="monotone"
                       dataKey="equity"
                       name="Strategy equity"
-                      stroke="#191919"
+                      stroke="var(--accent-primary)"
                       dot={false}
                     />
                     <Line
                       type="monotone"
                       dataKey="benchmark_equity"
                       name="Benchmark equity"
-                      stroke="#2563eb"
+                      stroke="var(--accent-warn)"
                       strokeDasharray="5 5"
                       dot={false}
                     />
@@ -896,16 +897,16 @@ export function Backtest() {
                 <div className="card__title">Drawdown</div>
                 <ResponsiveContainer width="100%" height={180}>
                   <AreaChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="timestamp" fontSize={11} />
-                    <YAxis fontSize={11} unit="%" />
-                    <Tooltip />
+                    <CartesianGrid stroke="var(--border-subtle)" strokeDasharray="3 3" />
+                    <XAxis dataKey="timestamp" fontSize={11} stroke="var(--text-secondary)" />
+                    <YAxis fontSize={11} unit="%" stroke="var(--text-secondary)" />
+                    <Tooltip content={<ChartTooltip />} />
                     <Area
                       type="monotone"
                       dataKey="drawdown_pct"
                       name="Drawdown"
-                      stroke="#f53b3a"
-                      fill="rgb(245 59 58 / 0.15)"
+                      stroke="var(--accent-loss)"
+                      fill="var(--accent-loss-bg)"
                     />
                   </AreaChart>
                 </ResponsiveContainer>

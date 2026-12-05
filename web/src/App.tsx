@@ -2,15 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "./api/client";
 import { TopBar } from "./components/TopBar";
-import { Activity } from "./pages/Activity";
 import { Approvals } from "./pages/Approvals";
 import { Backtest } from "./pages/Backtest";
 import { Controls } from "./pages/Controls";
+import { Journal } from "./pages/Journal";
 import { Overview } from "./pages/Overview";
-import { Positions } from "./pages/Positions";
-import { Reports } from "./pages/Reports";
 import { Rules } from "./pages/Rules";
-import { Shadow } from "./pages/Shadow";
+import { Strategies } from "./pages/Strategies";
 
 type Tab =
   | "Command"
@@ -131,19 +129,13 @@ export function App() {
         {tab === "Command" ? (
           <Overview onNavigate={setTab} />
         ) : tab === "Strategies" ? (
-          <>
-            <Positions />
-            <Shadow />
-          </>
+          <Strategies />
         ) : tab === "Approvals" ? (
           <Approvals />
         ) : tab === "Regime & Rules" ? (
           <Rules />
         ) : tab === "Journal" ? (
-          <>
-            <Activity />
-            <Reports />
-          </>
+          <Journal />
         ) : tab === "Backtest Lab" ? (
           <Backtest />
         ) : (

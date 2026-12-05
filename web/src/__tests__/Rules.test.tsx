@@ -2,17 +2,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Rules } from "../pages/Rules";
+import { makeOptionsStrategy, makeRulesOut, makeStrategiesOut } from "./fixtures";
 
 vi.mock("../api/client", () => ({
   api: {
     rules: vi.fn(),
+    strategies: vi.fn(),
   },
 }));
 
 const { api } = await import("../api/client");
-import { makeRulesOut } from "./fixtures";
-
 const rulesMock = vi.mocked(api.rules);
+const strategiesMock = vi.mocked(api.strategies);
 
 function renderRules() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -23,103 +24,96 @@ function renderRules() {
   );
 }
 
+function mockBase() {
+  rulesMock.mockResolvedValue(makeRulesOut());
+  strategiesMock.mockResolvedValue(makeStrategiesOut());
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("Rules", () => {
-  it("renders nine rule rows per asset, the observation line and settings", async () => {
-    rulesMock.mockResolvedValue(makeRulesOut());
+  it("renders a 9-cell heat matrix per asset with on/off classes", async () => {
+    mockBase();
     const { container } = renderRules();
 
-    expect(
-      await screen.findByText("Trend rules (decided daily at 00:05 UTC)"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("BTC-USD: 2 of 9 rules on")).toBeInTheDocument();
-    expect(screen.getByText("ETH-USD: 2 of 9 rules on")).toBeInTheDocument();
+    expect(await screen.findByText("Regime & 9-Rule Visual Heat Matrix")).toBeInTheDocument();
+    expect(screen.getByText("BTC-USD · 9-Rule Trend Matrix")).toBeInTheDocument();
+    expect(screen.getByText("ETH-USD · 9-Rule Trend Matrix")).toBeInTheDocument();
 
-    // Nine rows per asset, two assets.
-    const rows = container.querySelectorAll("tbody tr");
-    expect(rows).toHaveLength(20); // 18 rule rows + 2 settings rows
-    expect(screen.getAllByText("On")).toHaveLength(4);
-    expect(screen.getAllByText("Off")).toHaveLength(12);
-    expect(screen.getAllByText("No data")).toHaveLength(2);
-    expect(
-      screen.getAllByText("Price above its 50-day average"),
-    ).toHaveLength(2);
+    const cells = container.querySelectorAll(".rule-cell");
+    expect(cells).toHaveLength(18);
+    expect(container.querySelectorAll(".rule-cell--on")).toHaveLength(4);
+    expect(container.querySelectorAll(".rule-cell--off")).toHaveLength(14);
+    for (const label of ["SMA 50", "SMA 100", "SMA 200", "MOM 30", "MOM 90", "MOM 180", "BRK 20", "BRK 55", "BRK 100"]) {
+      expect(screen.getAllByText(label)).toHaveLength(2);
+    }
+    expect(screen.getAllByText("MIXED · 2 / 9 ON")).toHaveLength(2);
+    expect(screen.getAllByText("Exact rule levels")).toHaveLength(2);
+  });
 
-    expect(
-      screen.getByText(
-        "Observation only. The sudden-drop sleeve is parked and places no orders.",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.getAllByText(/Sudden-drop level 54,000 \(10.0% under the price\)/),
-    ).toHaveLength(2);
+  it("renders DVOL gate gauges with 45% and 50th percentile threshold ticks", async () => {
+    mockBase();
+    renderRules();
 
-    expect(screen.getByText("Fixed settings")).toBeInTheDocument();
+    expect(await screen.findByText("VRP Options Volatility Gate")).toBeInTheDocument();
+    const dvolGauge = screen.getByRole("progressbar", { name: "DVOL >= 45%" });
+    const percentileGauge = screen.getByRole("progressbar", { name: "365d Percentile >= 50th" });
+    expect(Number(dvolGauge.getAttribute("aria-valuenow"))).toBeCloseTo(54.2, 1);
+    expect(Number(percentileGauge.getAttribute("aria-valuenow"))).toBeCloseTo(68, 1);
+    expect(screen.getByText("54.2% ✓")).toBeInTheDocument();
+    expect(screen.getByText("68th ✓")).toBeInTheDocument();
+    expect(screen.getByText("UP→Put Credit · MIX→Condor · DN→Cash")).toBeInTheDocument();
+    expect(screen.getByText("SAFE")).toBeInTheDocument();
+
+    const ticks = screen.getAllByTestId("gauge-tick").map((tick) => tick.getAttribute("style"));
+    expect(ticks.some((style) => style?.includes("left: 45%"))).toBe(true);
+    expect(ticks.some((style) => style?.includes("left: 50%"))).toBe(true);
+  });
+
+  it("marks a closed volatility gate and Davey quit breach", async () => {
+    rulesMock.mockResolvedValue(makeRulesOut());
+    strategiesMock.mockResolvedValue(
+      makeStrategiesOut({
+        strategies: [
+          makeStrategiesOut().strategies[0],
+          makeOptionsStrategy({
+            gate: {
+              ...makeOptionsStrategy().gate,
+              dvol: 0.39,
+              dvol_pct: 0.41,
+              dvol_gate_passed: false,
+              quit_dd_breached: true,
+            },
+          }),
+        ],
+      }),
+    );
+    renderRules();
+
+    expect(await screen.findByText("CLOSED")).toBeInTheDocument();
+    expect(screen.getByText("39.0% ✕")).toBeInTheDocument();
+    expect(screen.getByText("41th ✕")).toBeInTheDocument();
+    expect(screen.getByText("BREACHED")).toBeInTheDocument();
+  });
+
+  it("keeps the compact five-minute check and fixed settings surfaces", async () => {
+    mockBase();
+    renderRules();
+
+    expect(await screen.findByText("Five-Minute Check")).toBeInTheDocument();
+    expect(screen.getAllByText("54,000")).toHaveLength(2);
+    expect(screen.getByText("Fixed Settings")).toBeInTheDocument();
     expect(screen.getByText("BTC-USD, ETH-USD")).toBeInTheDocument();
     expect(screen.getByText("40%")).toBeInTheDocument();
   });
 
   it("renders the empty state when no daily decision exists", async () => {
     const data = makeRulesOut();
-    data.assets = data.assets.map((a) => ({ ...a, decided_at: null }));
+    data.assets = data.assets.map((asset) => ({ ...asset, decided_at: null }));
     rulesMock.mockResolvedValue(data);
+    strategiesMock.mockResolvedValue(makeStrategiesOut());
     renderRules();
 
-    expect(
-      await screen.findAllByText("No daily decision recorded yet."),
-    ).toHaveLength(2);
-  });
-
-  it("warns when the latest daily run was blocked", async () => {
-    const data = makeRulesOut();
-    data.latest_daily = {
-      ran_at: new Date().toISOString(),
-      action: "blocked",
-      reason: "Yesterday's BTC-USD candle is missing.",
-    };
-    rulesMock.mockResolvedValue(data);
-    renderRules();
-
-    expect(
-      await screen.findByText(/Latest daily run blocked:/),
-    ).toBeInTheDocument();
-  });
-
-  it("shows the regime text in the heading and a muted regime line", async () => {
-    const data = makeRulesOut();
-    data.assets = data.assets.map((a) => ({
-      ...a,
-      regime: {
-        trend: "downtrend",
-        volatility: "volatile",
-        sideways: false,
-        vol_percentile: 0.83,
-        adx: 24.63,
-        text: "Downtrend, volatile",
-      },
-    }));
-    rulesMock.mockResolvedValue(data);
-    renderRules();
-
-    expect(
-      await screen.findByText(
-        "BTC-USD: 2 of 9 rules on. Downtrend, volatile",
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.getAllByText(
-        "Regime: ADX 24.6 (sideways reading under 20). Volatility is higher than on 83.0% of the last 365 days.",
-      ),
-    ).toHaveLength(2);
-  });
-
-  it("has no form controls", async () => {
-    rulesMock.mockResolvedValue(makeRulesOut());
-    const { container } = renderRules();
-    await screen.findByText("Trend rules (decided daily at 00:05 UTC)");
-    expect(
-      container.querySelectorAll("input, select, textarea, button"),
-    ).toHaveLength(0);
+    expect(await screen.findAllByText("No daily decision recorded yet.")).toHaveLength(2);
   });
 });

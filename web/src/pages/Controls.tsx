@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, api } from "../api/client";
+import { SubsidyStrip } from "../components/SubsidyStrip";
 
 interface EditableSpec {
   key: string;
@@ -221,6 +222,7 @@ export function Controls() {
     refetchInterval: 30_000,
   });
   const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const subsidy = useQuery({ queryKey: ["subsidy"], queryFn: api.subsidy });
 
   const halt = useMutation({
     mutationFn: api.halt,
@@ -347,6 +349,14 @@ export function Controls() {
           </div>
         </div>
       ) : null}
+
+      <div className="card" aria-label="Fee-Tier Subsidy section">
+        <div className="card__head">
+          <div className="card__title">Fee-Tier Subsidy</div>
+          <span className="pill pill--paper">PING-PONG</span>
+        </div>
+        <SubsidyStrip subsidy={subsidy.data} defaultExpanded />
+      </div>
 
       <div className="card">
         <div className="card__title">Limits and behaviour</div>

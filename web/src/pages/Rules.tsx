@@ -1,181 +1,252 @@
 import { useQuery } from "@tanstack/react-query";
-import { api, type AssetRulesOut, type RulesOut } from "../api/client";
+import type { AssetRulesOut, RuleOut, StrategyOut } from "../api/client";
+import { api } from "../api/client";
+import { LimitGauge } from "../components/primitives/LimitGauge";
 import { countdown, pct, timeAgo } from "../lib/time";
 
-function formatPrice(x: number | null | undefined): string {
-  if (x === null || x === undefined || Number.isNaN(x)) return "—";
-  if (x >= 1000)
-    return x.toLocaleString("en-US", { maximumFractionDigits: 0 });
-  if (x >= 1) return x.toFixed(2);
-  return x.toFixed(4);
+const RULE_ORDER = [
+  ["sma50", "SMA 50"],
+  ["sma100", "SMA 100"],
+  ["sma200", "SMA 200"],
+  ["momentum30", "MOM 30"],
+  ["momentum90", "MOM 90"],
+  ["momentum180", "MOM 180"],
+  ["breakout20", "BRK 20"],
+  ["breakout55", "BRK 55"],
+  ["breakout100", "BRK 100"],
+] as const;
+
+function formatPrice(value: number | null | undefined): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  if (value >= 1000) return value.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  if (value >= 1) return value.toFixed(2);
+  return value.toFixed(4);
 }
 
 function signedPct(value: number | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  const p = value * 100;
-  return `${p >= 0 ? "+" : ""}${p.toFixed(1)}%`;
+  const out = value * 100;
+  return `${out >= 0 ? "+" : ""}${out.toFixed(1)}%`;
 }
 
 function weightPct(value: string | null): string {
   return value === null ? "—" : pct(Number(value));
 }
 
-function decidedAt(iso: string): string {
-  return `${iso.slice(0, 16).replace("T", " ")} UTC`;
+function normalizedPercent(value: number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  return Math.abs(value) <= 1 ? value * 100 : value;
 }
 
-function AssetBlock({ asset }: { asset: AssetRulesOut }) {
+function regimeTone(trend: string | null | undefined): string {
+  if (trend === "uptrend") return "pill--gain";
+  if (trend === "downtrend") return "pill--loss";
+  return "pill--warn";
+}
+
+function ruleFor(asset: AssetRulesOut, name: string): RuleOut | undefined {
+  return asset.rules.find((rule) => rule.name === name);
+}
+
+function HeatMatrix({ asset }: { asset: AssetRulesOut }) {
   if (asset.decided_at === null) {
-    return (
-      <div key={asset.symbol}>
-        <h3>{asset.symbol}</h3>
-        <p className="muted">No daily decision recorded yet.</p>
-      </div>
-    );
+    return <div className="empty-state">No daily decision recorded yet.</div>;
   }
-  const missingLevel = asset.rules.some((r) => r.level === null);
+  const positive = asset.rules_positive ?? asset.rules.filter((rule) => rule.positive === true).length;
   return (
-    <div className="rules-asset">
-      <h3>
-        {asset.symbol}: {asset.rules_positive ?? "—"} of 9 rules on
-        {asset.regime ? `. ${asset.regime.text}` : ""}
-      </h3>
-      <p>{asset.reason}</p>
-      <p className="muted">Decided {decidedAt(asset.decided_at)}</p>
-      <p>
-        Volatility {pct(asset.annual_vol)} a year. Target{" "}
-        {weightPct(asset.target_weight)}, holding{" "}
-        {weightPct(asset.current_weight)}.
-      </p>
-      {asset.regime ? (
-        <p className="muted">
-          Regime: ADX{" "}
-          {asset.regime.adx === null ? "—" : asset.regime.adx.toFixed(1)}{" "}
-          (sideways reading under 20). Volatility is higher than on{" "}
-          {asset.regime.vol_percentile === null
-            ? "—"
-            : pct(asset.regime.vol_percentile)}{" "}
-          of the last 365 days.
-        </p>
-      ) : null}
-      <div className="table-scroll">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Rule</th>
-              <th>Status</th>
-              <th>Compared with</th>
-              <th>Last close against it</th>
-            </tr>
-          </thead>
-          <tbody>
-            {asset.rules.map((r) => (
-              <tr key={r.name}>
-                <td>{r.label}</td>
-                <td>
-                  {r.positive === null ? "No data" : r.positive ? "On" : "Off"}
-                </td>
-                <td>{formatPrice(r.level)}</td>
-                <td>{signedPct(r.distance)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <section className="asset-rule-block" aria-label={`${asset.symbol} trend rules`}>
+      <div className="asset-rule-block__head">
+        <div className="card__title">{asset.symbol} · 9-Rule Trend Matrix</div>
+        <span className={`pill ${regimeTone(asset.regime?.trend)}`}>
+          {(asset.regime?.trend ?? "MIXED").toUpperCase()} · {positive} / 9 ON
+        </span>
       </div>
-      {missingLevel ? (
-        <p className="muted">Levels appear after the next daily decision.</p>
-      ) : null}
-    </div>
+      <div className="rule-matrix">
+        {RULE_ORDER.map(([name, label]) => {
+          const rule = ruleFor(asset, name);
+          const on = rule?.positive === true;
+          return (
+            <div key={name} className={`rule-cell ${on ? "rule-cell--on" : "rule-cell--off"}`}>
+              <span className="rule-cell__name">{label}</span>
+              <span className={`rule-cell__dist ${on ? "gain" : "loss"}`}>
+                {signedPct(rule?.distance)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="kpi__sub">
+        <span>
+          Last Close <strong className="mono">{formatPrice(asset.last_close)}</strong> · Ann Vol{" "}
+          <strong className="mono">{pct(asset.annual_vol)}</strong>
+        </span>
+        <span>
+          Target <strong className="mono">{weightPct(asset.target_weight)}</strong> · Holding{" "}
+          <strong className="mono">{weightPct(asset.current_weight)}</strong>
+        </span>
+      </div>
+      <details className="rule-detail">
+        <summary>Exact rule levels</summary>
+        <div className="table-wrap">
+          <table className="blotter">
+            <thead>
+              <tr>
+                <th>Rule</th>
+                <th>Status</th>
+                <th className="num">Level</th>
+                <th className="num">Distance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {asset.rules.map((rule) => (
+                <tr key={rule.name}>
+                  <td>{rule.label}</td>
+                  <td>{rule.positive === null ? "No data" : rule.positive ? "On" : "Off"}</td>
+                  <td className="num">{formatPrice(rule.level)}</td>
+                  <td className={`num ${rule.positive ? "gain" : "loss"}`}>{signedPct(rule.distance)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
   );
 }
 
-function TrendCard({ data }: { data: RulesOut }) {
+function VolatilityGate({ strategy }: { strategy: StrategyOut | undefined }) {
+  const dvol = normalizedPercent(strategy?.gate.dvol);
+  const percentile = normalizedPercent(strategy?.gate.dvol_pct);
+  const passed = strategy?.gate.dvol_gate_passed === true;
+  const quitBreached = strategy?.gate.quit_dd_breached === true;
   return (
-    <div className="card">
-      <div className="card__title">Trend rules (decided daily at 00:05 UTC)</div>
-      <p>Next daily decision {countdown(data.next_daily_decision_at, new Date())}.</p>
-      {data.latest_daily &&
-      (data.latest_daily.action === "blocked" ||
-        data.latest_daily.action === "error") ? (
-        <p className="error">
-          Latest daily run {data.latest_daily.action}:{" "}
-          {data.latest_daily.reason}
-        </p>
-      ) : null}
-      {data.assets.map((a) => (
-        <AssetBlock key={a.symbol} asset={a} />
-      ))}
-    </div>
+    <section className="card col-4" aria-label="VRP options volatility gate">
+      <div className="card__head">
+        <div className="card__title">VRP Options Volatility Gate</div>
+        <span className={`pill ${passed ? "pill--gain" : "pill--warn"}`}>{passed ? "ARMED" : "CLOSED"}</span>
+      </div>
+      <LimitGauge
+        label="DVOL >= 45%"
+        valueText={dvol === null ? "—" : `${dvol.toFixed(1)}% ${dvol >= 45 ? "✓" : "✕"}`}
+        pct={dvol ?? 0}
+        fillColor="var(--accent-options)"
+        tickPct={45}
+      />
+      <LimitGauge
+        label="365d Percentile >= 50th"
+        valueText={percentile === null ? "—" : `${Math.round(percentile)}th ${percentile >= 50 ? "✓" : "✕"}`}
+        pct={percentile ?? 0}
+        fillColor="var(--accent-options)"
+        tickPct={50}
+      />
+      <div className="vol-gate__routing">
+        <span>Regime Routing</span>
+        <span className="mono">UP→Put Credit · MIX→Condor · DN→Cash</span>
+      </div>
+      <div className="kpi__sub">
+        <span>Davey quit-point</span>
+        <span className={`pill ${quitBreached ? "pill--loss" : "pill--gain"}`}>
+          {quitBreached ? "BREACHED" : "SAFE"}
+        </span>
+      </div>
+      {strategy?.gate.note ? <div className="dim mono vol-gate__note">{strategy.gate.note}</div> : null}
+    </section>
   );
 }
 
-function IntradayCard({ data }: { data: RulesOut }) {
-  const intraday = data.intraday;
+function IntradayCard({ data }: { data: import("../api/client").RulesOut }) {
   return (
-    <div className="card">
-      <div className="card__title">Five-minute check</div>
-      <p className="muted">
-        Observation only. The sudden-drop sleeve is parked and places no orders.
-      </p>
-      {intraday === null ? (
-        <p className="muted">No five-minute check recorded yet.</p>
+    <section className="card col-7">
+      <div className="card__head">
+        <div className="card__title">Five-Minute Check</div>
+        {data.intraday ? <span className="pill pill--paper">{timeAgo(data.intraday.ran_at, new Date())}</span> : null}
+      </div>
+      {data.intraday === null ? (
+        <div className="empty-state">No five-minute check recorded yet.</div>
       ) : (
         <>
-          <p>{intraday.reason}</p>
-          <p className="muted">
-            Ran {timeAgo(intraday.ran_at, new Date())} (
-            {decidedAt(intraday.ran_at)})
-          </p>
-          {intraday.assets.map((a) => (
-            <p key={a.symbol}>
-              {a.symbol} {formatPrice(a.last_price)}. Nearest stop{" "}
-              {a.nearest_stop_distance === null
-                ? "none"
-                : `${pct(a.nearest_stop_distance)} under the price`}
-              .{" "}
-              {a.drop_bid === null ? (
-                <span className="muted">No sudden-drop level.</span>
-              ) : (
-                `Sudden-drop level ${formatPrice(a.drop_bid)} (${pct(
-                  a.drop_bid_distance,
-                )} under the price).`
-              )}
-            </p>
-          ))}
+          <div className="mono muted">{data.intraday.reason}</div>
+          <div className="table-wrap">
+            <table className="blotter">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th className="num">Last</th>
+                  <th className="num">Nearest Stop</th>
+                  <th className="num">Drop Bid</th>
+                  <th className="num">Drop Distance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.intraday.assets.map((asset) => (
+                  <tr key={asset.symbol}>
+                    <td><strong>{asset.symbol}</strong></td>
+                    <td className="num">{formatPrice(asset.last_price)}</td>
+                    <td className="num">{asset.nearest_stop_distance === null ? "none" : pct(asset.nearest_stop_distance)}</td>
+                    <td className="num">{asset.drop_bid === null ? "—" : formatPrice(asset.drop_bid)}</td>
+                    <td className="num">{asset.drop_bid_distance === null ? "—" : pct(asset.drop_bid_distance)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
-    </div>
+    </section>
   );
 }
 
 export function Rules() {
-  const query = useQuery({
+  const rules = useQuery({
     queryKey: ["rules"],
     queryFn: api.rules,
     refetchInterval: 60_000,
   });
+  const strategies = useQuery({ queryKey: ["strategies"], queryFn: api.strategies });
 
-  if (query.isLoading) return <p>Loading…</p>;
-  if (query.isError || !query.data)
-    return <p>Could not load the rules view.</p>;
-  const data = query.data;
+  if (rules.isLoading || strategies.isLoading) return <p>Loading…</p>;
+  if (rules.isError || !rules.data) return <p>Could not load the rules view.</p>;
+  if (strategies.isError || !strategies.data) return <p>Could not load strategy gates.</p>;
+
+  const data = rules.data;
+  const optionsStrategy = strategies.data.strategies.find((strategy) => strategy.id === "vrp_regime_options");
+  const latestBlocked = data.latest_daily && ["blocked", "error"].includes(data.latest_daily.action);
 
   return (
-    <div className="page">
-      <TrendCard data={data} />
-      <IntradayCard data={data} />
-      <div className="card">
-        <div className="card__title">Fixed settings</div>
-        <table className="kv-table">
-          <tbody>
-            {data.parameters.map((p) => (
-              <tr key={p.name}>
-                <td className="muted">{p.name}</td>
-                <td>{p.value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <div className="page rules-page">
+      <div className="grid-12">
+        <section className="card col-8">
+          <div className="card__head">
+            <div>
+              <div className="card__title">Regime &amp; 9-Rule Visual Heat Matrix</div>
+              <div className="dim rules-page__sub">Next daily decision {countdown(data.next_daily_decision_at, new Date())}</div>
+            </div>
+            {latestBlocked ? <span className="pill pill--loss">{data.latest_daily?.action.toUpperCase()}</span> : null}
+          </div>
+          {latestBlocked ? (
+            <div className="error">Latest daily run {data.latest_daily?.action}: {data.latest_daily?.reason}</div>
+          ) : null}
+          {data.assets.map((asset) => (
+            <HeatMatrix key={asset.symbol} asset={asset} />
+          ))}
+        </section>
+        <VolatilityGate strategy={optionsStrategy} />
+        <IntradayCard data={data} />
+        <section className="card col-5">
+          <div className="card__head">
+            <div className="card__title">Fixed Settings</div>
+          </div>
+          <table className="kv-table">
+            <tbody>
+              {data.parameters.map((parameter) => (
+                <tr key={parameter.name}>
+                  <td className="muted">{parameter.name}</td>
+                  <td>{parameter.value}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       </div>
     </div>
   );

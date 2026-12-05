@@ -24,12 +24,10 @@ vi.mock("../api/client", () => ({
 }));
 
 vi.mock("../pages/Overview", () => ({ Overview: () => <div>Command page</div> }));
-vi.mock("../pages/Positions", () => ({ Positions: () => <div>Positions page</div> }));
-vi.mock("../pages/Shadow", () => ({ Shadow: () => <div>Shadow page</div> }));
+vi.mock("../pages/Strategies", () => ({ Strategies: () => <div>Strategies page</div> }));
+vi.mock("../pages/Journal", () => ({ Journal: () => <div>Journal page</div> }));
 vi.mock("../pages/Approvals", () => ({ Approvals: () => <div>Approvals page</div> }));
 vi.mock("../pages/Rules", () => ({ Rules: () => <div>Rules page</div> }));
-vi.mock("../pages/Activity", () => ({ Activity: () => <div>Activity page</div> }));
-vi.mock("../pages/Reports", () => ({ Reports: () => <div>Reports page</div> }));
 vi.mock("../pages/Backtest", () => ({ Backtest: () => <div>Backtest page</div> }));
 vi.mock("../pages/Controls", () => ({ Controls: () => <div>Controls page</div> }));
 

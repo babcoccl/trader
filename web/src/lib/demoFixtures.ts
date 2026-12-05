@@ -439,7 +439,7 @@ function fixtureData(): Record<string, unknown> {
       from_at: day(30 * 24 * 3600_000),
       to_at: day(0),
       return_pct: 0.0412,
-      worst_drop_pct: -0.036,
+      worst_drop_pct: 0.036,
       fees_usd: "39.56",
       vetoes: { plans: 2, shadow_fills: 3, result_usd: "74.20" },
       paper_vs_backtest_gap_pp: 0.4,

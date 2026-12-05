@@ -589,9 +589,20 @@ export class ApiError extends Error {
   }
 }
 
+const DEMO_SAFE_COMPUTATION_POSTS = new Set([
+  "/api/backtests/run",
+  "/api/backtests/sweep",
+  "/api/backtest/factors",
+]);
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const method = init?.method?.toUpperCase() ?? "GET";
-  if (demoFixtureActive() && method !== "GET") {
+  const cleanPath = path.split("?")[0];
+  if (
+    demoFixtureActive() &&
+    method !== "GET" &&
+    !(method === "POST" && DEMO_SAFE_COMPUTATION_POSTS.has(cleanPath))
+  ) {
     throw new ApiError(405, "Demo fixture mode is read-only; no mutation was sent.");
   }
   if (method === "GET") {

@@ -106,6 +106,9 @@ describe("Strategies", () => {
     expect(screen.getByText(/20Δ SP/)).toBeInTheDocument();
     expect(screen.getByText("Win Rate")).toBeInTheDocument();
     expect(screen.getByText("75.0% (3/4)")).toBeInTheDocument();
+    expect(screen.getByText("5.0%")).toBeInTheDocument();
+    expect(screen.getByText("68% reached")).toBeInTheDocument();
+    expect(screen.getByText("58%")).toBeInTheDocument();
     expect(screen.getByText("Collateral APY")).toBeInTheDocument();
     expect(screen.getByText("7.8 pp")).toBeInTheDocument();
     expect(screen.getByText("Closed Option Cycles")).toBeInTheDocument();

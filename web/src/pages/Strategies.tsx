@@ -17,6 +17,7 @@ import type {
   PlanOut,
   PositionOut,
   StrategyOut,
+  StrategyPositionOut,
 } from "../api/client";
 import { api } from "../api/client";
 import { ChartTooltip } from "../components/primitives/ChartTooltip";
@@ -363,6 +364,14 @@ function flatGateText(strategy: StrategyOut): string {
   return "Options flat: volatility gate or regime gate is closed.";
 }
 
+function normalizedOptionPosition(position: StrategyPositionOut): StrategyPositionOut {
+  return {
+    ...position,
+    max_risk_pct: position.max_risk_pct === null ? null : normalizedPercent(position.max_risk_pct),
+    tp_progress_pct: position.tp_progress_pct === null ? null : normalizedPercent(position.tp_progress_pct),
+  };
+}
+
 function OptionsCard({ strategy }: { strategy: StrategyOut }) {
   const openCycle = strategy.open_positions.find((position) => position.kind === "option_cycle");
   const winRate = strategy.closed_trades === 0 ? null : strategy.winning_trades / strategy.closed_trades;
@@ -386,7 +395,7 @@ function OptionsCard({ strategy }: { strategy: StrategyOut }) {
         <MiniStat label="DD / -8.6% Quit" value={`${pct(strategy.drawdown_pct)} / ${pct(strategy.risk_limit_pct)}`} />
       </div>
       {openCycle ? (
-        <OptionPayoffStrip position={openCycle} />
+        <OptionPayoffStrip position={normalizedOptionPosition(openCycle)} />
       ) : (
         <div className="flat-option" data-testid="flat-options-state">
           <span className="pill pill--warn">OPTIONS FLAT</span>
@@ -425,7 +434,7 @@ function OptionsCard({ strategy }: { strategy: StrategyOut }) {
                     <tr key={`${trade.closed_at}-${trade.structure ?? "cycle"}`}>
                       <td className="mono muted">{dayOnly(trade.closed_at)}</td>
                       <td><span className="pill pill--opt">{trade.structure ?? "—"}</span></td>
-                      <td className="num">{trade.dvol_entry === null ? "—" : `${trade.dvol_entry.toFixed(0)}%`}</td>
+                      <td className="num">{trade.dvol_entry === null ? "—" : `${normalizedPercent(trade.dvol_entry)?.toFixed(0)}%`}</td>
                       <td className="num">{trade.exit_reason ?? "—"}</td>
                       <td className={`num ${pnl !== null && pnl >= 0 ? "gain" : pnl !== null ? "loss" : ""}`}>{signedUsd(pnl)}</td>
                     </tr>

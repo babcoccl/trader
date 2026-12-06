@@ -9,7 +9,6 @@ const SUBSIDY_CSS = `
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   overflow: hidden;
-  margin-top: auto;
 }
 .subsidy-strip__head {
   width: 100%;

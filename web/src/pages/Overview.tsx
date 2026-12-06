@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import {
   Area,
   CartesianGrid,
@@ -174,6 +174,57 @@ table.blotter tbody tr:hover { background: rgba(148, 163, 184, 0.04); }
 }
 .command-card--stretch { height: 100%; }
 .command-positions { gap: 12px; }
+.strategy-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.strategy-group__head {
+  width: 100%;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.strategy-group__head:hover {
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+.strategy-group__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.strategy-group__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.strategy-group__dot--active { background: var(--accent-gain); }
+.strategy-group__dot--inactive { background: var(--text-muted); }
+.strategy-group__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.strategy-group__empty {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
 `;
 
 type ChartMode = "combined" | "sleeves" | "dd";
@@ -461,9 +512,52 @@ function cycleBadge(decision: DecisionOut): string {
   return decision.cycle === "daily" ? "DAILY" : "5m";
 }
 
+function StrategyGroup({
+  label,
+  count,
+  tone,
+  open,
+  onToggle,
+  emptyText,
+  children,
+}: {
+  label: string;
+  count: number;
+  tone: "active" | "inactive";
+  open: boolean;
+  onToggle: () => void;
+  emptyText: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="strategy-group">
+      <button
+        type="button"
+        className="strategy-group__head"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <span className="strategy-group__title">
+          <span className={`strategy-group__dot strategy-group__dot--${tone}`} />
+          <span>{label}</span>
+          <span className="mono dim">({count})</span>
+        </span>
+        <span className="mono dim">{open ? "▾" : "▸"}</span>
+      </button>
+      {open ? (
+        <div className="strategy-group__body">
+          {count === 0 ? <p className="strategy-group__empty">{emptyText}</p> : children}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => void }) {
   const [chartMode, setChartMode] = useState<ChartMode>("combined");
   const [chartWindow, setChartWindow] = useState<ChartWindow>(90);
+  const [activeOpen, setActiveOpen] = useState(true);
+  const [inactiveOpen, setInactiveOpen] = useState(false);
   const status = useQuery({ queryKey: ["status"], queryFn: api.status, refetchInterval: 30_000 });
   const strategiesQuery = useQuery({ queryKey: ["strategies"], queryFn: api.strategies, refetchInterval: 30_000 });
   const recent = useQuery({
@@ -501,6 +595,19 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
   const spotHaltBreached = status.data.halted || status.data.drawdown >= status.data.halt_at;
   const openSpotPositions = (spot?.open_positions ?? []).filter((position) => position.kind === "spot");
   const optionCycle = (options?.open_positions ?? []).find((position) => position.kind === "option_cycle");
+  const activeStrategies = data.strategies.filter((strategy) =>
+    strategy.sleeve_type === "spot"
+      ? !status.data.halted
+      : !strategy.gate.quit_dd_breached,
+  );
+  const inactiveStrategies = data.strategies.filter((strategy) =>
+    strategy.sleeve_type === "spot"
+      ? status.data.halted
+      : strategy.gate.quit_dd_breached,
+  );
+  const subsidyActive = subsidy.data?.status === "active";
+  const activeCount = activeStrategies.length + (subsidyActive ? 1 : 0);
+  const inactiveCount = inactiveStrategies.length + (subsidyActive ? 0 : 1);
   const lastDecisions = recent.data ?? [];
   const now = new Date();
 
@@ -791,12 +898,35 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
 
         <section className="card col-4">
           <div className="card__head">
-            <span className="card__title">Active Strategies ({data.strategies.length})</span>
+            <span className="card__title">Strategies</span>
             <span className="dim mono" style={{ fontSize: 11 }}>80 / 20 target</span>
           </div>
-          {data.strategies.map((strategy) => (
-            <StrategyCard key={strategy.id} strategy={strategy} onNavigate={onNavigate} />
-          ))}
+          <StrategyGroup
+            label="Active"
+            count={activeCount}
+            tone="active"
+            open={activeOpen}
+            onToggle={() => setActiveOpen((value) => !value)}
+            emptyText="No active strategies."
+          >
+            {activeStrategies.map((strategy) => (
+              <StrategyCard key={strategy.id} strategy={strategy} onNavigate={onNavigate} />
+            ))}
+            {subsidyActive ? <SubsidyStrip subsidy={subsidy.data} defaultExpanded={false} /> : null}
+          </StrategyGroup>
+          <StrategyGroup
+            label="Inactive"
+            count={inactiveCount}
+            tone="inactive"
+            open={inactiveOpen}
+            onToggle={() => setInactiveOpen((value) => !value)}
+            emptyText="No inactive strategies."
+          >
+            {inactiveStrategies.map((strategy) => (
+              <StrategyCard key={strategy.id} strategy={strategy} onNavigate={onNavigate} />
+            ))}
+            {!subsidyActive ? <SubsidyStrip subsidy={subsidy.data} defaultExpanded={false} /> : null}
+          </StrategyGroup>
         </section>
       </div>
 
@@ -858,7 +988,6 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
               ))}
             </ul>
           )}
-          <SubsidyStrip subsidy={subsidy.data} defaultExpanded={false} />
         </section>
       </div>
     </>

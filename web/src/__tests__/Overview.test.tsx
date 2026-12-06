@@ -354,19 +354,50 @@ describe("Overview command center", () => {
     }
   });
 
-  it("renders both active strategy cards and navigates to Strategies on click", async () => {
+  it("renders Strategies with Active/Inactive collapsers and navigates on click", async () => {
     mockBase();
     const user = userEvent.setup();
     const navigate = vi.fn();
     renderOverview(navigate);
 
-    expect(await screen.findByText("Active Strategies (2)")).toBeInTheDocument();
+    expect(await screen.findByText("Strategies")).toBeInTheDocument();
+    const activeToggle = screen.getByRole("button", { name: /^Active \(3\)/ });
+    const inactiveToggle = screen.getByRole("button", { name: /^Inactive \(0\)/ });
+    expect(activeToggle).toHaveAttribute("aria-expanded", "true");
+    expect(inactiveToggle).toHaveAttribute("aria-expanded", "false");
+
     expect(screen.getByText(/Core Spot · regime_composite/)).toBeInTheDocument();
     expect(screen.getByText(/VRP Options · vrp_regime_options/)).toBeInTheDocument();
     await user.click(screen.getByText(/Core Spot · regime_composite/));
     expect(navigate).toHaveBeenCalledWith("Strategies");
     await user.click(screen.getByText(/VRP Options · vrp_regime_options/));
     expect(navigate).toHaveBeenCalledTimes(2);
+
+    await user.click(activeToggle);
+    expect(activeToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(/Core Spot · regime_composite/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Fee-Tier Subsidy")).not.toBeInTheDocument();
+
+    await user.click(activeToggle);
+    expect(activeToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/Core Spot · regime_composite/)).toBeInTheDocument();
+  });
+
+  it("groups disabled Fee-Tier Subsidy under Inactive (collapsed by default)", async () => {
+    mockBase();
+    subsidyMock.mockResolvedValue({ ...makeSubsidy(), status: "disabled" });
+    const user = userEvent.setup();
+    renderOverview();
+
+    expect(await screen.findByText("Strategies")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Active \(2\)/ })).toHaveAttribute("aria-expanded", "true");
+    const inactiveToggle = screen.getByRole("button", { name: /^Inactive \(1\)/ });
+    expect(inactiveToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Fee-Tier Subsidy")).not.toBeInTheDocument();
+
+    await user.click(inactiveToggle);
+    expect(inactiveToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Fee-Tier Subsidy")).toBeInTheDocument();
   });
 
   it("renders the spot blotter and option payoff, then a clean flat-gate reason", async () => {

@@ -35,6 +35,14 @@ Q18 = Decimal("1e-18")
 CASH = "USD"
 
 
+def fmt_decimal(x: Decimal) -> str:
+    """Format a Decimal without trailing fractional zeros or scientific notation."""
+    norm = x.normalize()
+    if norm == 0:
+        return "0"
+    return format(norm, "f")
+
+
 def _q(x: Decimal) -> Decimal:
     """Round to the storage scale: NUMERIC(38,18) rounds half away from
     zero, so matching it here keeps apply_fill and rebuild identical."""
@@ -81,17 +89,22 @@ def _apply(state: dict[str, Decimal], order: Order, fill: Fill) -> None:
         state[quote] = cash - cost
         if state[quote] < 0:
             raise ValueError(
-                f"buy of {qty} {base} at {price} exceeds {quote} cash of {cash}"
+                f"buy of {fmt_decimal(qty)} {base} at {fmt_decimal(price)} exceeds "
+                f"{quote} cash of {fmt_decimal(cash)}"
             )
     else:
         if held < qty:
-            raise ValueError(f"cannot sell {qty} {base}: only {held} held")
+            raise ValueError(
+                f"cannot sell {fmt_decimal(qty)} {base}: only {fmt_decimal(held)} held"
+            )
         state[base] = held - qty
         state[quote] = cash + cost
     fee_asset = fill.fee_currency
     state[fee_asset] = state.get(fee_asset, Decimal(0)) - fee
     if state[fee_asset] < 0:
-        raise ValueError(f"fee of {fee} {fee_asset} exceeds {fee_asset} balance")
+        raise ValueError(
+            f"fee of {fmt_decimal(fee)} {fee_asset} exceeds {fee_asset} balance"
+        )
     for asset in (base, quote, fee_asset):
         state[asset] = _q(state[asset])
 
@@ -155,12 +168,15 @@ def cost_basis(session: Session, mode: str, symbol: str) -> Decimal:
         else:
             if held < fill.quantity:
                 raise ValueError(
-                    f"cannot sell {fill.quantity} {base}: only {held} held"
+                    f"cannot sell {fmt_decimal(fill.quantity)} {base}: only "
+                    f"{fmt_decimal(held)} held"
                 )
             avg = total_cost / held if held else Decimal(0)
             held -= fill.quantity + base_fee
             if held < 0:
-                raise ValueError(f"fee of {fill.fee} {base} exceeds {base} balance")
+                raise ValueError(
+                    f"fee of {fmt_decimal(fill.fee)} {base} exceeds {base} balance"
+                )
             total_cost = avg * held
     if held == 0:
         return Decimal(0)
@@ -254,7 +270,13 @@ def _replay(
         if e.details.get("mode") == mode and (before is None or e.time < before)
     ]
     steps += [(f.time, 1, None, (f, o)) for f, o in rows]
-    steps.sort(key=lambda step: (step[0], step[1]))
+    steps.sort(
+        key=lambda step: (
+            step[0],
+            step[1],
+            step[3][0].id if step[3] is not None else 0,
+        )
+    )
     state: dict[str, Decimal] = {CASH: Decimal(0)}
     last_time: datetime | None = None
     for time, _, event, pair in steps:
@@ -264,6 +286,35 @@ def _replay(
             _apply(state, pair[1], pair[0])
         last_time = time
     return state, last_time
+
+
+def repair_paper_fill_timestamps(session: Session, *, apply: bool = False) -> int:
+    """Clamp out-of-order paper fill times to monotonic Fill.id order.
+
+    Only non-shadow paper fills are considered. Dry runs count adjustments;
+    applied repairs run inside a savepoint and verify the repaired replay.
+    """
+    rows = session.execute(
+        select(Fill, Order)
+        .join(Order, Fill.order_id == Order.id)
+        .where(Order.mode == "paper", Order.shadow.is_(False))
+        .order_by(Fill.id)
+    ).all()
+    prev_time: datetime | None = None
+    adjustments: list[tuple[Fill, datetime]] = []
+    for fill, _order in rows:
+        if prev_time is not None and fill.time < prev_time:
+            adjustments.append((fill, prev_time))
+        else:
+            prev_time = fill.time
+    if not apply or not adjustments:
+        return len(adjustments)
+    with session.begin_nested():
+        for fill, repaired_time in adjustments:
+            fill.time = repaired_time
+        session.flush()
+        replay(session, "paper")
+    return len(adjustments)
 
 
 def rebuild(session: Session, mode: str) -> None:

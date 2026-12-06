@@ -382,29 +382,30 @@ function yieldScorecardRow(
   };
 }
 
-export const demoYieldNav: YieldJson[] = Array.from({ length: 14 }, (_, i) => {
-  const t = i / 13;
-  const wave = Math.sin(i / 2.4) * 11;
-  const modeA = 5000 + 124.8 * t + wave;
-  const modeB = 5000 + 98.4 * t + wave * 0.72;
-  const modeBTvl = 5000 + 91.2 * t + wave * 0.62;
-  const hodl = 5000 + 83.6 * t + wave * 0.86;
-  const usdc = 5000 + 16.4 * t;
-  return {
-    day: day((13 - i) * 24 * 3600_000),
-    mode_a_5k: Number(modeA.toFixed(2)),
-    mode_b_trend_5k: Number(modeB.toFixed(2)),
-    mode_b_trend_and_tvl_5k: Number(modeBTvl.toFixed(2)),
-    usdc_only_5k: Number(usdc.toFixed(2)),
-    spot_hodl_5k: Number(hodl.toFixed(2)),
-    yield_alpha_usd: {
-      mode_a_5k: Number((modeA - hodl).toFixed(2)),
-      mode_b_trend_5k: Number((modeB - hodl).toFixed(2)),
-      mode_b_trend_and_tvl_5k: Number((modeBTvl - hodl).toFixed(2)),
-      usdc_only_5k: Number((usdc - hodl).toFixed(2)),
-    },
-  };
-});
+export const demoYieldNav: YieldJson = (() => {
+  const rows: YieldJson[] = [];
+  for (let i = 0; i < 14; i += 1) {
+    const t = i / 13;
+    const wave = Math.sin(i / 2.4) * 11;
+    const date = day((13 - i) * 24 * 3600_000);
+    const values: Record<string, number> = {
+      mode_a_5k: 5000 + 124.8 * t + wave,
+      mode_b_trend_5k: 5000 + 98.4 * t + wave * 0.72,
+      mode_b_trend_and_tvl_5k: 5000 + 91.2 * t + wave * 0.62,
+      usdc_only_5k: 5000 + 16.4 * t,
+      spot_hodl_5k: 5000 + 83.6 * t + wave * 0.86,
+    };
+    for (const [portfolio, nav] of Object.entries(values)) {
+      rows.push({
+        date,
+        portfolio_id: portfolio,
+        nav: Number(nav.toFixed(2)),
+        yield_alpha_usd: Number((nav - values.spot_hodl_5k).toFixed(2)),
+      });
+    }
+  }
+  return { configured: true, reachable: true, count: rows.length, rows };
+})();
 
 export const demoYieldSummary: YieldJson = {
   configured: true,

@@ -185,7 +185,33 @@ function normalizeScorecard(summary: YieldJson | undefined): ScorecardRow[] {
 }
 
 function normalizeNav(data: unknown): YieldJson[] {
-  return rowsFrom(data).map((row) => ({ ...row }));
+  const rows = rowsFrom(data);
+  const longRows = rows.filter((row) => stringAt(row, ["portfolio_id", "portfolio"]) !== "");
+  if (longRows.length === 0) return rows.map((row) => ({ ...row }));
+
+  const byDay = new Map<string, YieldJson>();
+  for (const row of longRows) {
+    const day = stringAt(row, ["date", "day", "time"]).slice(0, 10);
+    const portfolio = stringAt(row, ["portfolio_id", "portfolio"]);
+    if (!day || !portfolio) continue;
+    const point: YieldJson = byDay.get(day) ?? { day };
+    point[portfolio] = numberAt(row, ["nav", "nav_usd", "value_usd", "equity_usd"]);
+    const alpha = asNumber(row.yield_alpha_usd) ?? asNumber(row.alpha_usd) ?? asNumber(row.extra_vs_hodl_usd);
+    if (alpha !== undefined) point[`${portfolio}_alpha_usd`] = alpha;
+    byDay.set(day, point);
+  }
+
+  return [...byDay.values()]
+    .sort((a, b) => stringAt(a, ["day"]).localeCompare(stringAt(b, ["day"])))
+    .map((point) => {
+      const hodlNav = navValue(point, "spot_hodl_5k");
+      const normalized = { ...point };
+      for (const portfolio of YIELD_STRATEGIES) {
+        const key = `${portfolio}_alpha_usd`;
+        if (normalized[key] === undefined) normalized[key] = navValue(point, portfolio) - hodlNav;
+      }
+      return normalized;
+    });
 }
 
 function navValue(row: YieldJson, portfolio: string): number {

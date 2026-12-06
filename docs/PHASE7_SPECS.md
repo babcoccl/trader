@@ -597,9 +597,7 @@ P7.3 (Frontend — Devin Standard+: Unified Strategies page replacing Shadow+Pos
      - In `_replay()`, make the sort key explicitly tie-break equal timestamps by `Fill.id` (`(step[0], step[1], step[3][0].id if step[3] is not None else 0)`).
      - Add strictly paper-only repair helper:
        ```python
-       def repair_paper_fill_timestamps(
-           session: Session, *, apply: bool = False
-       ) -> int:
+       def repair_paper_fill_timestamps(session: Session, *, apply: bool = False) -> int:
            """Clamp out-of-order paper ``fills.time`` rows to be monotonic in ``Fill.id`` order.
 
            Never touches ``live`` or ``shadow`` fills. When ``apply=False`` (dry run),

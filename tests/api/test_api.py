@@ -287,6 +287,7 @@ def test_routes_require_login(seeded) -> None:
         "/api/shadow",
         "/api/settings",
         "/api/stream",
+        "/api/yield/summary",
     ):
         assert client.get(path).status_code == 401, path
     assert client.post("/api/controls/halt", json={}).status_code == 401

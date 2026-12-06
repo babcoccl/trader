@@ -48,6 +48,8 @@ services:
       TRADER_PAPER_AUTO_APPROVE_ALL: ${TRADER_PAPER_AUTO_APPROVE_ALL:-false}
       # Dashboard password; comes from the host environment or .env.
       TRADER_DASHBOARD_PASSWORD: ${TRADER_DASHBOARD_PASSWORD:-}
+      TRADER_YIELD_HARVESTER_URL: ${TRADER_YIELD_HARVESTER_URL:-}
+      TRADER_YIELD_HARVESTER_TIMEOUT_SECONDS: ${TRADER_YIELD_HARVESTER_TIMEOUT_SECONDS:-3.0}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -151,3 +153,16 @@ services:
 
 volumes:
   db-data:
+
+# Optional Synology Yield Harvester wiring:
+# 1. Create the shared external network once: docker network create trader-net
+# 2. Attach the api service by adding this block under services.api:
+#      networks:
+#        - default
+#        - trader-net
+# 3. Uncomment the network declaration below:
+# networks:
+#   trader-net:
+#     external: true
+# Then set TRADER_YIELD_HARVESTER_URL=http://yield-harvester-api:8088 so the
+# API resolves Yield Harvester internally without exposing host port 8088.

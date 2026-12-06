@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # mode == "paper" and not live_enabled, all pending plans auto-approve via
     # approve() (risk.check_plan and halt still apply). Ignored in live mode.
     paper_auto_approve_all: bool = False
+    # Optional read-only Yield Harvester API base URL (Phase 8), e.g.
+    # "http://yield-harvester-api:8088". Empty string disables integration.
+    yield_harvester_url: str = ""
+    yield_harvester_timeout_seconds: float = Field(default=3.0, gt=0.0, le=30.0)
 
     @property
     def symbol_list(self) -> tuple[str, ...]:

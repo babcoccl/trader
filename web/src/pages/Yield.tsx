@@ -272,6 +272,10 @@ function rowAsset(row: YieldJson, keys: string[]): string {
   return stringAt(row, keys, "—");
 }
 
+function rowPortfolio(row: YieldJson): string {
+  return stringAt(row, ["portfolio", "portfolio_id", "portfolioId"]);
+}
+
 function StateCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="card yield-state-card">
@@ -370,11 +374,11 @@ export function Yield() {
   const alerts = useMemo(() => stringsFrom(briefing?.alerts), [briefing]);
 
   const filteredHoldings = useMemo(
-    () => holdings.filter((row) => !selectedPortfolio || stringAt(row, ["portfolio"]) === selectedPortfolio),
+    () => holdings.filter((row) => !selectedPortfolio || rowPortfolio(row) === selectedPortfolio),
     [holdings, selectedPortfolio],
   );
   const filteredTrades = useMemo(
-    () => tradeRows.filter((row) => !selectedPortfolio || stringAt(row, ["portfolio"]) === selectedPortfolio),
+    () => tradeRows.filter((row) => !selectedPortfolio || rowPortfolio(row) === selectedPortfolio),
     [tradeRows, selectedPortfolio],
   );
 
@@ -693,8 +697,8 @@ export function Yield() {
                 <thead><tr><th>Portfolio</th><th>Sleeve</th><th>Venue</th><th>Protocol / Chain</th><th>Asset</th><th className="num">Value</th><th className="num">Live APY</th><th className="num">Days Held</th></tr></thead>
                 <tbody>
                   {filteredHoldings.map((row, index) => (
-                    <tr key={`${stringAt(row, ["portfolio"])}-${stringAt(row, ["asset"])}-${index}`}>
-                      <td><span className="pill pill--defi">{portfolioLabel(stringAt(row, ["portfolio"]))}</span></td>
+                    <tr key={`${rowPortfolio(row)}-${stringAt(row, ["asset"])}-${index}`}>
+                      <td><span className="pill pill--defi">{portfolioLabel(rowPortfolio(row))}</span></td>
                       <td>{rowAsset(row, ["sleeve"])}</td>
                       <td>{rowAsset(row, ["venue"])}</td>
                       <td>{rowAsset(row, ["protocol"])} / {rowAsset(row, ["chain"])}</td>
@@ -764,7 +768,7 @@ export function Yield() {
                     return (
                       <tr key={`${stringAt(row, ["time", "executed_at"])}-${index}`}>
                         <td className="mono">{formatTime(stringAt(row, ["time", "executed_at", "created_at"], ""))}</td>
-                        <td>{portfolioLabel(stringAt(row, ["portfolio"]))}</td>
+                        <td>{portfolioLabel(rowPortfolio(row))}</td>
                         <td><span className={`pill ${actionTone(action)}`}>{action}</span></td>
                         <td>{rowAsset(row, ["venue"])} / <span className="mono">{rowAsset(row, ["asset", "symbol", "pool"])}</span></td>
                         <td className="num">{stringAt(row, ["amount", "quantity"], "—")}</td>

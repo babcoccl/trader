@@ -491,14 +491,19 @@ export const demoYieldSummary: YieldJson = {
   },
 };
 
-export const demoYieldTrades: YieldJson[] = [
-  { time: iso(2 * 3600_000), portfolio: "mode_a_5k", action: "ROTATE", venue: "Pendle", asset: "PT-weETH", amount: "0.361", cost_usd: "1240.20", reason: "Score APY advantage exceeded rotation threshold" },
-  { time: iso(7 * 3600_000), portfolio: "mode_b_trend_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "1008.20", cost_usd: "1008.20", reason: "Trend gate reopened" },
-  { time: iso(28 * 3600_000), portfolio: "mode_b_trend_and_tvl_5k", action: "ENTER", venue: "Kamino", asset: "JitoSOL", amount: "4.22", cost_usd: "903.30", reason: "TVL confirmation active" },
-  { time: iso(52 * 3600_000), portfolio: "mode_a_5k", action: "RISK_ON", venue: "Ethena", asset: "sUSDe", amount: "1112.70", cost_usd: "1112.70", reason: "Crash brake cleared" },
-  { time: iso(76 * 3600_000), portfolio: "mode_b_trend_5k", action: "RISK_OFF", venue: "Aave v3", asset: "wstETH", amount: "0.118", cost_usd: "402.10", reason: "SOL trend check failed" },
-  { time: iso(100 * 3600_000), portfolio: "usdc_only_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "5016.40", cost_usd: "5016.40", reason: "Initial stable carry allocation" },
-];
+export const demoYieldTrades: YieldJson = {
+  configured: true,
+  reachable: true,
+  count: 6,
+  rows: [
+  { time: iso(2 * 3600_000), portfolio_id: "mode_a_5k", action: "ROTATE", venue: "Pendle", asset: "PT-weETH", amount: "0.361", cost_usd: "1240.20", reason: "Score APY advantage exceeded rotation threshold" },
+  { time: iso(7 * 3600_000), portfolio_id: "mode_b_trend_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "1008.20", cost_usd: "1008.20", reason: "Trend gate reopened" },
+  { time: iso(28 * 3600_000), portfolio_id: "mode_b_trend_and_tvl_5k", action: "ENTER", venue: "Kamino", asset: "JitoSOL", amount: "4.22", cost_usd: "903.30", reason: "TVL confirmation active" },
+  { time: iso(52 * 3600_000), portfolio_id: "mode_a_5k", action: "RISK_ON", venue: "Ethena", asset: "sUSDe", amount: "1112.70", cost_usd: "1112.70", reason: "Crash brake cleared" },
+  { time: iso(76 * 3600_000), portfolio_id: "mode_b_trend_5k", action: "RISK_OFF", venue: "Aave v3", asset: "wstETH", amount: "0.118", cost_usd: "402.10", reason: "SOL trend check failed" },
+  { time: iso(100 * 3600_000), portfolio_id: "usdc_only_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "5016.40", cost_usd: "5016.40", reason: "Initial stable carry allocation" },
+  ],
+};
 
 export const demoYieldBriefings: YieldJson = {
   configured: true,

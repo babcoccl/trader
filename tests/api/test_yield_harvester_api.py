@@ -1,5 +1,7 @@
 """Offline tests for the read-only Yield Harvester proxy routes."""
 
+import http.client
+import urllib.request
 from collections.abc import Iterator
 from typing import Any
 
@@ -233,3 +235,26 @@ def test_briefing_document_not_found_and_invalid_dates(
     assert client.get("/api/yield/briefings/2026-12-06").status_code == 404
     assert client.get("/api/yield/briefings/2026-13-01").status_code == 400
     assert client.get("/api/yield/briefings/..%2Fsecret").status_code in {400, 404}
+
+
+def test_fetch_json_converts_truncated_response_to_oserror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class TruncatedResponse:
+        status = 200
+
+        def __enter__(self) -> "TruncatedResponse":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            raise http.client.IncompleteRead(b"partial", 10)
+
+    def fake_urlopen(*args: object, **kwargs: object) -> TruncatedResponse:
+        return TruncatedResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(OSError, match="truncated upstream response"):
+        yield_harvester._fetch_json("http://yield-test", "/api/health", 1.0)

@@ -1,5 +1,6 @@
 """Read-only proxy for the optional Yield Harvester HTTP API."""
 
+import http.client
 import json
 import re
 import urllib.error
@@ -31,7 +32,11 @@ def _fetch_json(base_url: str, path: str, timeout: float) -> tuple[int, Any]:
     request = urllib.request.Request(url, headers={"User-Agent": "trader-api/1.0"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, json.loads(response.read().decode("utf-8"))
+            try:
+                body = response.read()
+            except http.client.IncompleteRead as exc:
+                raise OSError("truncated upstream response") from exc
+            return response.status, json.loads(body.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, None
 
@@ -41,7 +46,11 @@ def _fetch_text(base_url: str, path: str, timeout: float) -> tuple[int, str]:
     request = urllib.request.Request(url, headers={"User-Agent": "trader-api/1.0"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.status, response.read().decode("utf-8")
+            try:
+                body = response.read()
+            except http.client.IncompleteRead as exc:
+                raise OSError("truncated upstream response") from exc
+            return response.status, body.decode("utf-8")
     except urllib.error.HTTPError as exc:
         return exc.code, ""
 

@@ -640,3 +640,40 @@ class FactorPresetsOut(BaseModel):
 class OkOut(BaseModel):
     status: str = "ok"
     detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class YieldSummaryOut(BaseModel):
+    configured: bool
+    reachable: bool
+    error: str | None = None
+    health: dict[str, Any] | None = None
+    briefing: dict[str, Any] | None = None
+    scan: dict[str, Any] | None = None
+
+
+class YieldNavOut(BaseModel):
+    configured: bool
+    reachable: bool
+    error: str | None = None
+    count: int = 0
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class YieldTradesOut(BaseModel):
+    configured: bool
+    reachable: bool
+    error: str | None = None
+    count: int = 0
+    rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class YieldBriefingHistoryOut(BaseModel):
+    configured: bool
+    reachable: bool
+    error: str | None = None
+    dates: list[str] = Field(default_factory=list)
+
+
+class YieldBriefingDocOut(BaseModel):
+    date: str
+    markdown: str

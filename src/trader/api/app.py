@@ -28,6 +28,7 @@ from trader.api.routes import (
     status,
     strategies,
     subsidy,
+    yield_harvester,
 )
 from trader.core.config import get_settings
 from trader.core.db import session_scope
@@ -82,6 +83,7 @@ for r in (
     shadow.router,
     strategies.router,
     subsidy.router,
+    yield_harvester.router,
     settings.router,
     controls.router,
     sse.router,

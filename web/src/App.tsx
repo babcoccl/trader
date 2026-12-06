@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError, api } from "./api/client";
+import { ApiError, api, type YieldSummaryOut } from "./api/client";
 import { TopBar } from "./components/TopBar";
 import { Approvals } from "./pages/Approvals";
 import { Backtest } from "./pages/Backtest";
@@ -9,17 +9,19 @@ import { Journal } from "./pages/Journal";
 import { Overview } from "./pages/Overview";
 import { Rules } from "./pages/Rules";
 import { Strategies } from "./pages/Strategies";
+import { Yield } from "./pages/Yield";
 
 type Tab =
   | "Command"
   | "Strategies"
+  | "Yield"
   | "Approvals"
   | "Regime & Rules"
   | "Journal"
   | "Backtest Lab"
   | "Controls";
 
-const OPERATIONAL_TABS: Tab[] = ["Command", "Strategies", "Approvals", "Regime & Rules", "Journal"];
+const OPERATIONAL_TABS: Tab[] = ["Command", "Strategies", "Yield", "Approvals", "Regime & Rules", "Journal"];
 const UTILITY_TABS: Tab[] = ["Backtest Lab", "Controls"];
 
 function Login({ onSuccess }: { onSuccess: () => void }) {
@@ -65,11 +67,13 @@ function NavTab({
   tab,
   active,
   count,
+  showDot,
   onSelect,
 }: {
   tab: Tab;
   active: boolean;
   count?: number;
+  showDot?: boolean;
   onSelect: (tab: Tab) => void;
 }) {
   return (
@@ -79,6 +83,7 @@ function NavTab({
       onClick={() => onSelect(tab)}
     >
       {tab}
+      {showDot ? <span className="nav__dot" title="Yield alert" /> : null}
       {count !== undefined && count > 0 ? <span className="nav__count">{count}</span> : null}
     </button>
   );
@@ -92,6 +97,16 @@ export function App() {
     queryFn: api.status,
     retry: false,
   });
+  const yieldSummary = useQuery({
+    queryKey: ["yield-summary"],
+    queryFn: () =>
+      typeof api.yieldSummary === "function"
+        ? api.yieldSummary()
+        : Promise.resolve<YieldSummaryOut>({ configured: false, reachable: false }),
+    refetchInterval: 60_000,
+    retry: false,
+    enabled: session.isSuccess && typeof api.yieldSummary === "function",
+  });
 
   if (session.isLoading) return <p className="boot-message">Loading…</p>;
   if (session.isError) {
@@ -101,6 +116,14 @@ export function App() {
   }
 
   const pendingPlans = session.data?.pending_plans ?? 0;
+  const yieldData = yieldSummary.data;
+  const yieldBriefing = yieldData?.briefing;
+  const yieldAlerts = Array.isArray(yieldBriefing?.alerts) ? yieldBriefing.alerts.length : 0;
+  const yieldAlert = Boolean(
+    yieldData?.configured &&
+      yieldData.reachable &&
+      (yieldAlerts > 0 || yieldData.health?.status === "degraded"),
+  );
 
   return (
     <div className="app-shell">
@@ -114,6 +137,7 @@ export function App() {
                 tab={item}
                 active={tab === item}
                 count={item === "Approvals" ? pendingPlans : undefined}
+                showDot={item === "Yield" && yieldAlert}
                 onSelect={setTab}
               />
             ))}
@@ -130,6 +154,8 @@ export function App() {
           <Overview onNavigate={setTab} />
         ) : tab === "Strategies" ? (
           <Strategies />
+        ) : tab === "Yield" ? (
+          <Yield />
         ) : tab === "Approvals" ? (
           <Approvals />
         ) : tab === "Regime & Rules" ? (

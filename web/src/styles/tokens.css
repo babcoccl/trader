@@ -23,6 +23,7 @@
   --accent-primary: #38bdf8;
   --accent-spot: #38bdf8;
   --accent-options: #a78bfa;
+  --accent-yield: #2dd4bf;
   --accent-gain: #10b981;
   --accent-gain-bg: rgba(16, 185, 129, 0.14);
   --accent-loss: #f43f5e;
@@ -50,4 +51,202 @@ html[data-mode="live"] {
   --mode-color: #10b981;
   --mode-bg: rgba(16, 185, 129, 0.16);
   --mode-border: rgba(16, 185, 129, 0.55);
+}
+
+/* Phase 8 Yield Harvester terminal primitives. */
+.pill--defi {
+  color: var(--accent-yield);
+  background: rgba(45, 212, 191, 0.13);
+  border-color: rgba(45, 212, 191, 0.35);
+}
+
+.nav__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-warn);
+  flex: 0 0 auto;
+}
+
+.kpi-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.yield-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.card.yield-header {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.yield-header__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yield-header__subtitle,
+.yield-header__meta,
+.yield-card-subtitle {
+  font-size: 11px;
+}
+
+.yield-state-card {
+  border-color: var(--border-default);
+  max-width: 760px;
+}
+
+.yield-state-card--offline {
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.yield-setup,
+.yield-briefing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.yield-env-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yield-env-row code {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--accent-yield);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 7px 9px;
+}
+
+.yield-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.yield-inline-small {
+  font-size: 13px;
+}
+
+.yield-chart-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.yield-chart-panel {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.yield-legend {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.alert-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  background: var(--accent-warn-bg);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: var(--accent-warn);
+  font-size: 12px;
+}
+
+.radar-row {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.yield-blocks,
+.yield-block-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.yield-block-list {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.btn-ghost {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.btn-ghost:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.briefing-md {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  white-space: pre-wrap;
+  color: var(--text-secondary);
+  max-height: 280px;
+  overflow-y: auto;
+  line-height: 1.55;
+}
+
+.yield-date-select {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 5px 8px;
+}
+
+table.blotter tbody tr.selected {
+  background: rgba(45, 212, 191, 0.09);
+}
+
+@media (max-width: 1120px) {
+  .kpi-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

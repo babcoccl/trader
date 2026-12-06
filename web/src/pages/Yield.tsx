@@ -276,6 +276,29 @@ function rowPortfolio(row: YieldJson): string {
   return stringAt(row, ["portfolio", "portfolio_id", "portfolioId"]);
 }
 
+function copyText(text: string): void {
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => legacyCopyText(text));
+    return;
+  }
+  legacyCopyText(text);
+}
+
+function legacyCopyText(text: string): void {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  try {
+    document.execCommand("copy");
+  } finally {
+    textarea.remove();
+  }
+}
+
 function StateCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="card yield-state-card">
@@ -410,7 +433,7 @@ export function Yield() {
             <button
               className="btn-ghost"
               type="button"
-              onClick={() => void navigator.clipboard?.writeText("TRADER_YIELD_HARVESTER_URL=http://yield-harvester-api:8088")}
+              onClick={() => copyText("TRADER_YIELD_HARVESTER_URL=http://yield-harvester-api:8088")}
             >
               Copy
             </button>

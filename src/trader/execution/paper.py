@@ -26,7 +26,7 @@ limit and convert to market, simulating the worst-case cost path.
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from trader.backtest.costs import CostModel
@@ -115,6 +115,7 @@ class PaperAdapter:
         replayed ``since`` window never fills it twice.
         """
         assume_taker = self._assume_taker()
+        floor_time = self._last_fill_time()
         symbols = {o.symbol for o in self.open_orders()}
         candles = self._candles_after(symbols, since)
         candidates: list[tuple[datetime, int, Order, Decimal, str]] = []
@@ -132,11 +133,16 @@ class PaperAdapter:
                     # observable: back-dating to the open would sort it
                     # before intra-candle ``fill_now`` fills in replay.
                     fill_time = candle.open_time + _PERIOD
+                    if not order.shadow and floor_time is not None:
+                        fill_time = max(fill_time, floor_time)
                     candidates.append((fill_time, order.id, order, price, liquidity))
                     break  # full fill only; order is done
         candidates.sort(key=lambda c: (c[0], _fill_rank(c[2]), c[1]))
         new_fills: list[Fill] = []
         for time, _, order, price, liquidity in candidates:
+            if not order.shadow and floor_time is not None:
+                time = max(time, floor_time)
+                floor_time = time
             new_fills.append(self._make_fill(order, time, price, liquidity))
             order.status = "filled"
         self._session.flush()
@@ -161,9 +167,21 @@ class PaperAdapter:
         market sells, which cannot wait for the next candle. ``maker=True``
         charges the maker fee instead (ping-pong's maker-only quotes). The
         returned fill is transient: the caller adds it to the session."""
+        if not order.shadow:
+            floor_time = self._last_fill_time()
+            if floor_time is not None:
+                time = max(time, floor_time)
         fill = self._make_fill(order, time, price, "maker" if maker else "taker")
         order.status = "filled"
         return fill
+
+    def _last_fill_time(self) -> datetime | None:
+        """Return the latest timestamp of a non-shadow fill in this mode."""
+        return self._session.scalar(
+            select(func.max(Fill.time))
+            .join(Order, Fill.order_id == Order.id)
+            .where(Order.mode == self._mode, Order.shadow.is_(False))
+        )
 
     def _limit_deadline(self, order: Order) -> datetime | None:
         """The approval-time + ``LIMIT_TTL`` deadline for a limit order,

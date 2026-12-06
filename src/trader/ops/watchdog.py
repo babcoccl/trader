@@ -191,7 +191,8 @@ def _conditions(session: Session, clock: Clock) -> list[Alarm]:
                     message=(
                         "Ledger balances differ from the adapter: "
                         + ", ".join(
-                            f"{a} ledger {pair[0]} vs venue {pair[1]}"
+                            f"{a} ledger {accounting.fmt_decimal(pair[0])} vs venue "
+                            f"{accounting.fmt_decimal(pair[1])}"
                             for a, pair in sorted(diffs.items())
                         )
                     ),

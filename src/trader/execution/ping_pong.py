@@ -264,10 +264,23 @@ class PingPongWorker:
                     order.side == "sell" and bid >= (order.price or 0)
                 ):
                     fill = adapter.fill_now(order, order.price or bid, now, maker=True)
-                    session.add(fill)
-                    accounting.apply_fill(session, fill)
-                    booked_all += fill.price * fill.quantity
-                    booked_pp += fill.price * fill.quantity
+                    try:
+                        with session.begin_nested():
+                            session.add(fill)
+                            accounting.apply_fill(session, fill)
+                            booked_all += fill.price * fill.quantity
+                            booked_pp += fill.price * fill.quantity
+                    except ValueError as exc:
+                        order.status = "rejected"
+                        session.add(
+                            Event(
+                                time=now,
+                                kind="fill_rejected",
+                                severity="error",
+                                message=f"Rejected fill on order {order.id}: {exc}",
+                                details={"order_id": order.id},
+                            )
+                        )
             return booked_all, booked_pp
         for fill in adapter.poll_fills(now - _POLL_WINDOW):
             filled_order = session.get(Order, fill.order_id)

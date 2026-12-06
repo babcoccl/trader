@@ -122,7 +122,8 @@ def run(
                     message=(
                         "Ledger balances differ from the venue: "
                         + ", ".join(
-                            f"{a} ledger {p[0]} vs venue {p[1]}"
+                            f"{a} ledger {accounting.fmt_decimal(p[0])} vs venue "
+                            f"{accounting.fmt_decimal(p[1])}"
                             for a, p in sorted(diffs.items())
                         )
                     ),

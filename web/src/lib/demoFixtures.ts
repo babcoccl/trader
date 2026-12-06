@@ -500,11 +500,11 @@ export const demoYieldTrades: YieldJson[] = [
   { time: iso(100 * 3600_000), portfolio: "usdc_only_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "5016.40", cost_usd: "5016.40", reason: "Initial stable carry allocation" },
 ];
 
-export const demoYieldBriefings: YieldJson[] = [
-  { date: day(0), title: "DeFi paper trial daily briefing" },
-  { date: day(24 * 3600_000), title: "DeFi paper trial daily briefing" },
-  { date: day(2 * 24 * 3600_000), title: "DeFi paper trial daily briefing" },
-];
+export const demoYieldBriefings: YieldJson = {
+  configured: true,
+  reachable: true,
+  dates: [day(0), day(24 * 3600_000), day(2 * 24 * 3600_000)],
+};
 
 export const demoYieldBriefingDoc: YieldJson = {
   date: day(0),

@@ -229,6 +229,9 @@ function alphaValue(row: YieldJson, portfolio: string): number {
 }
 
 function normalizeDateRows(data: unknown): string[] {
+  if (isObject(data) && Array.isArray(data.dates)) {
+    return data.dates.filter((entry): entry is string => typeof entry === "string").sort().reverse();
+  }
   if (Array.isArray(data)) {
     return data
       .map((entry) => (typeof entry === "string" ? entry : isObject(entry) ? stringAt(entry, ["date", "day"]) : ""))

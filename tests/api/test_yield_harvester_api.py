@@ -237,6 +237,28 @@ def test_briefing_document_not_found_and_invalid_dates(
     assert client.get("/api/yield/briefings/..%2Fsecret").status_code in {400, 404}
 
 
+def test_summary_surfaces_failed_report_status(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure(monkeypatch)
+    _login(client)
+
+    def fake_fetch_json(base_url: str, path: str, timeout: float) -> tuple[int, Any]:
+        if path == "/api/briefing/latest":
+            return 500, None
+        if path == "/api/scan/latest":
+            return 404, None
+        return 200, {"status": "ok"}
+
+    monkeypatch.setattr(yield_harvester, "_fetch_json", fake_fetch_json)
+    response = client.get("/api/yield/summary")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reachable"] is True
+    assert body["error"] == "upstream /api/briefing/latest returned HTTP 500"
+    assert body["briefing"] is None
+
+
 def test_fetch_json_converts_truncated_response_to_oserror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

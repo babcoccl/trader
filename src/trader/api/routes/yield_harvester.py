@@ -117,9 +117,15 @@ def yield_summary() -> YieldSummaryOut:
 
     briefing = _dict_payload(briefing_payload) if briefing_status != 404 else None
     scan = _dict_payload(scan_payload) if scan_status != 404 else None
+    error = None
+    if briefing_status != 404 and briefing_status >= 400:
+        error = _upstream_error("/api/briefing/latest", briefing_status)
+    elif scan_status != 404 and scan_status >= 400:
+        error = _upstream_error("/api/scan/latest", scan_status)
     return YieldSummaryOut(
         configured=True,
         reachable=True,
+        error=error,
         health=_dict_payload(health_payload),
         briefing=briefing,
         scan=scan,

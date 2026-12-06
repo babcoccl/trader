@@ -118,7 +118,7 @@ class PaperAdapter:
         floor_time = self._last_fill_time()
         symbols = {o.symbol for o in self.open_orders()}
         candles = self._candles_after(symbols, since)
-        candidates: list[tuple[datetime, int, Order, Decimal, str]] = []
+        candidates: list[tuple[datetime, datetime, int, Order, Decimal, str]] = []
         for order in self.open_orders():
             deadline = self._limit_deadline(order)
             for candle in candles.get(order.symbol, []):
@@ -135,11 +135,20 @@ class PaperAdapter:
                     fill_time = candle.open_time + _PERIOD
                     if not order.shadow and floor_time is not None:
                         fill_time = max(fill_time, floor_time)
-                    candidates.append((fill_time, order.id, order, price, liquidity))
+                    candidates.append(
+                        (
+                            fill_time,
+                            candle.open_time + _PERIOD,
+                            order.id,
+                            order,
+                            price,
+                            liquidity,
+                        )
+                    )
                     break  # full fill only; order is done
-        candidates.sort(key=lambda c: (c[0], _fill_rank(c[2]), c[1]))
+        candidates.sort(key=lambda c: (c[0], c[1], _fill_rank(c[3]), c[2]))
         new_fills: list[Fill] = []
-        for time, _, order, price, liquidity in candidates:
+        for time, _, _, order, price, liquidity in candidates:
             if not order.shadow and floor_time is not None:
                 time = max(time, floor_time)
                 floor_time = time

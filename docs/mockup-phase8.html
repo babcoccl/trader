@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en" data-mode="paper">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Trader — Phase 8 Yield Harvester Integration (Visual Contract)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #0b0f14;
+      --bg-surface: #121821;
+      --bg-elevated: #18202c;
+      --bg-hover: #1e2938;
+      --bg-inset: #0e131b;
+      --border-subtle: rgba(148, 163, 184, 0.12);
+      --border-default: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text-primary: #e6edf3;
+      --text-secondary: #9aa7b8;
+      --text-muted: #64748b;
+      --accent-primary: #38bdf8;
+      --accent-spot: #38bdf8;
+      --accent-options: #a78bfa;
+      --accent-yield: #2dd4bf;
+      --accent-gain: #10b981;
+      --accent-gain-bg: rgba(16, 185, 129, 0.14);
+      --accent-loss: #f43f5e;
+      --accent-loss-bg: rgba(244, 63, 94, 0.14);
+      --accent-warn: #f59e0b;
+      --accent-warn-bg: rgba(245, 158, 11, 0.15);
+      --mode-color: #38bdf8;
+      --mode-bg: rgba(56, 189, 248, 0.14);
+      --mode-border: rgba(56, 189, 248, 0.45);
+      --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --radius-sm: 4px;
+      --radius-md: 8px;
+      --container-max: 1360px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+    .gain { color: var(--accent-gain); }
+    .loss { color: var(--accent-loss); }
+    .warn { color: var(--accent-warn); }
+    .muted { color: var(--text-secondary); }
+    .dim { color: var(--text-muted); }
+
+    .mode-stripe { height: 3px; width: 100%; background: linear-gradient(90deg, var(--mode-color), transparent 85%); }
+    .topbar { background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); position: sticky; top: 0; z-index: 20; }
+    .topbar__inner { max-width: var(--container-max); margin: 0 auto; padding: 0 20px; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand__logo { width: 22px; height: 22px; border-radius: 5px; background: linear-gradient(135deg, var(--accent-spot), var(--accent-options)); display: grid; place-items: center; font-weight: 700; font-size: 12px; color: #0b0f14; }
+    .brand__name { font-weight: 700; font-size: 14px; letter-spacing: 0.04em; text-transform: uppercase; }
+    .mode-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--mode-color); background: var(--mode-bg); border: 1px solid var(--mode-border); }
+    .mode-pill__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mode-color); }
+    .telemetry { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: var(--radius-sm); background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 11px; color: var(--text-secondary); }
+    .chip strong { color: var(--text-primary); font-family: var(--font-mono); font-weight: 600; }
+    .chip--gain { border-color: rgba(16, 185, 129, 0.35); background: var(--accent-gain-bg); color: var(--accent-gain); }
+    .chip--gain strong { color: var(--accent-gain); }
+
+    .navwrap { background: var(--bg-inset); border-bottom: 1px solid var(--border-subtle); }
+    .nav { max-width: var(--container-max); margin: 0 auto; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-x: auto; }
+    .nav__group { display: flex; align-items: center; gap: 2px; }
+    .nav__tab { border: none; background: transparent; color: var(--text-secondary); font-family: var(--font-sans); font-size: 13px; font-weight: 500; padding: 10px 12px; cursor: pointer; border-bottom: 2px solid transparent; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .nav__tab:hover { color: var(--text-primary); }
+    .nav__tab--active { color: var(--text-primary); border-bottom-color: var(--accent-primary); font-weight: 600; }
+    .nav__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-warn); }
+
+    .workspace { max-width: var(--container-max); margin: 0 auto; padding: 16px 20px 36px; display: flex; flex-direction: column; gap: 14px; }
+    .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
+    .kpi-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .pf-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .col-12 { grid-column: span 12; }
+    .col-8 { grid-column: span 8; }
+    .col-7 { grid-column: span 7; }
+    .col-5 { grid-column: span 5; }
+    .col-4 { grid-column: span 4; }
+
+    .card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .card--compact { padding: 12px 14px; gap: 6px; }
+    .card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .card__label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+    .card__title { font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }
+
+    .kpi__row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .kpi__val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    .kpi__delta { font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+    .kpi__sub { font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+    .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-secondary); white-space: nowrap; }
+    .pill--defi { color: var(--accent-yield); background: rgba(45, 212, 191, 0.13); border-color: rgba(45, 212, 191, 0.35); }
+    .pill--gain { color: var(--accent-gain); background: var(--accent-gain-bg); border-color: rgba(16, 185, 129, 0.3); }
+    .pill--warn { color: var(--accent-warn); background: var(--accent-warn-bg); border-color: rgba(245, 158, 11, 0.35); }
+    .pill--loss { color: var(--accent-loss); background: var(--accent-loss-bg); border-color: rgba(244, 63, 94, 0.35); }
+
+    .alert-bar { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-radius: var(--radius-md); background: var(--accent-warn-bg); border: 1px solid rgba(245, 158, 11, 0.4); color: var(--accent-warn); font-size: 12px; }
+    .seg { display: inline-flex; background: var(--bg-inset); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 2px; gap: 2px; }
+    .seg button { border: none; background: transparent; color: var(--text-secondary); font-family: var(--font-mono); font-size: 11px; padding: 3px 8px; border-radius: 3px; cursor: pointer; }
+    .seg button.active { background: var(--bg-elevated); color: var(--text-primary); font-weight: 600; }
+
+    .bar { height: 6px; border-radius: 999px; background: var(--bg-inset); border: 1px solid var(--border-subtle); overflow: hidden; display: flex; }
+    .bar__seg { height: 100%; }
+    .swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 4px; }
+
+    /* Portfolio Micro-Tile (Command Center 5-in-concert strip) */
+    .pf-tile { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; cursor: pointer; text-align: left; color: inherit; font: inherit; transition: border-color 0.12s ease, background 0.12s ease; }
+    .pf-tile:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+    .pf-tile__name { font-size: 11px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; gap: 5px; }
+    .pf-tile__val { font-family: var(--font-mono); font-size: 16px; font-weight: 700; }
+
+    /* Radar Block */
+    .radar-row { background: var(--bg-inset); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; }
+    .gauge__track { position: relative; height: 6px; border-radius: 999px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); }
+    .gauge__fill { height: 100%; border-radius: 999px; }
+    .gauge__tick { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--accent-warn); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table.blotter { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.blotter th { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border-default); white-space: nowrap; }
+    table.blotter th.num { text-align: right; }
+    table.blotter td { padding: 7px 8px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; white-space: nowrap; }
+    table.blotter tbody tr { cursor: pointer; }
+    table.blotter tbody tr:hover { background: rgba(148, 163, 184, 0.05); }
+    table.blotter tbody tr.selected { background: rgba(45, 212, 191, 0.09); }
+
+    .btn-ghost { background: var(--bg-elevated); border: 1px solid var(--border-default); color: var(--text-primary); border-radius: var(--radius-sm); padding: 4px 10px; font-family: var(--font-mono); font-size: 11px; cursor: pointer; }
+    .btn-ghost:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+
+    .briefing-md { background: var(--bg-inset); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 12px; font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap; color: var(--text-secondary); max-height: 280px; overflow-y: auto; line-height: 1.55; }
+
+    .tab-panel { display: none; }
+    .tab-panel.active { display: flex; flex-direction: column; gap: 14px; }
+
+    @media (max-width: 1120px) {
+      .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pf-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .col-8, .col-7, .col-5, .col-4 { grid-column: span 12; }
+    }
+  </style>
+</head>
+<body>
+  <div class="mode-stripe"></div>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <div class="brand">
+        <div class="brand__logo">T</div>
+        <span class="brand__name">Trader</span>
+        <span class="mode-pill"><span class="mode-pill__dot"></span>PAPER · SIMULATED</span>
+      </div>
+      <div class="telemetry">
+        <span class="chip">HB <strong class="gain">31s</strong></span>
+        <span class="chip chip--gain">BTC <strong>UPTREND 8/9</strong></span>
+        <span class="chip">DVOL <strong>54.2 · P68</strong></span>
+        <span class="chip chip--gain"><strong>RUNNING</strong></span>
+      </div>
+    </div>
+  </header>
+
+  <div class="navwrap">
+    <nav class="nav" aria-label="Primary navigation">
+      <div class="nav__group">
+        <button class="nav__tab" data-tab="command">Command</button>
+        <button class="nav__tab" data-tab="strategies">Strategies</button>
+        <button class="nav__tab nav__tab--active" data-tab="yield">Yield <span class="nav__dot" title="1 radar alert"></span></button>
+        <button class="nav__tab" data-tab="approvals">Approvals</button>
+        <button class="nav__tab" data-tab="rules">Regime &amp; Rules</button>
+        <button class="nav__tab" data-tab="journal">Journal</button>
+      </div>
+      <div class="nav__group">
+        <button class="nav__tab" data-tab="backtest">Backtest Lab</button>
+        <button class="nav__tab" data-tab="controls">Controls</button>
+      </div>
+    </nav>
+  </div>
+
+  <main class="workspace">
+    <!-- =====================================================================
+         TAB: YIELD HARVESTER (All 5 Paper Portfolios in Concert)
+         ===================================================================== -->
+    <section class="tab-panel active" id="tab-yield">
+      <!-- Top Header & Alert Banner -->
+      <div class="card card--compact" style="flex-direction:row; align-items:center; justify-content:space-between; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="card__title">Yield Harvester · DeFi Paper Trial</span>
+          <span class="pill pill--defi">DEFI · PAPER (5 PORTFOLIOS)</span>
+          <span class="pill pill--gain">FRESH · 2026-12-06</span>
+          <span class="dim mono" style="font-size:11px">Isolated DeFi ledger · Separate from Trader 80/20</span>
+        </div>
+        <div class="mono dim" style="font-size:11px">Last snapshot: 00:31 UTC · 6/6 sources ok</div>
+      </div>
+
+      <div class="alert-bar">
+        <span class="pill pill--warn">ALERT (1)</span>
+        <span>SOL is within 2% of its 50-day average crash-brake trigger (+1.4% above SMA50).</span>
+      </div>
+
+      <!-- ROW 1: 4 TRIAL-WIDE HERO KPI CARDS -->
+      <div class="kpi-grid-4">
+        <div class="card card--compact">
+          <div class="card__head">
+            <span class="card__label">Leading $5k Strategy</span>
+            <span class="pill pill--defi">MODE A</span>
+          </div>
+          <div class="kpi__row">
+            <span class="kpi__val">$5,124.80</span>
+            <span class="kpi__delta gain">+2.50%</span>
+          </div>
+          <div class="kpi__sub">
+            <span>vs Spot HODL <strong class="mono">$5,083.60</strong></span>
+            <span class="mono gain">+$41.20</span>
+          </div>
+        </div>
+
+        <div class="card card--compact">
+          <div class="card__head">
+            <span class="card__label">Best Yield Alpha vs HODL</span>
+            <span class="pill pill--gain">NET OF FEES</span>
+          </div>
+          <div class="kpi__row">
+            <span class="kpi__val gain">+$41.20</span>
+            <span class="kpi__delta muted">0.82%</span>
+          </div>
+          <div class="kpi__sub">
+            <span>Mode A friction <strong class="mono gain">0.21%/yr</strong></span>
+            <span class="dim">Target &lt; 0.50%</span>
+          </div>
+        </div>
+
+        <div class="card card--compact">
+          <div class="card__head">
+            <span class="card__label">Mode A Native Coin Growth</span>
+            <span class="pill pill--gain">POSITIVE</span>
+          </div>
+          <div class="kpi__row">
+            <span class="kpi__val">ETH <span class="gain">+0.24%</span></span>
+            <span class="kpi__delta gain">SOL +0.41%</span>
+          </div>
+          <div class="kpi__sub">
+            <span>Unit growth vs Day 0 HODL</span>
+            <span class="mono dim">5 venues</span>
+          </div>
+        </div>
+
+        <div class="card card--compact">
+          <div class="card__head">
+            <span class="card__label">Phase 2D Readiness Gate</span>
+            <span class="pill pill--warn">PENDING</span>
+          </div>
+          <div class="kpi__row">
+            <span class="kpi__val">Day 11 <span class="muted" style="font-size:13px">/ 14</span></span>
+            <span class="mono muted" style="font-size:11px">79%</span>
+          </div>
+          <div class="bar"><div class="bar__seg" style="width:79%; background:var(--accent-yield)"></div></div>
+          <div class="kpi__sub">
+            <span>Freezes: <strong class="mono gain">0</strong> · Dups: <strong class="mono gain">0</strong></span>
+            <span class="mono">3d left</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ROW 2: 8-COL ALL-5 COMPARATIVE CHART + 4-COL CRASH-BRAKE RADAR & SAFETY BLOCKS -->
+      <div class="grid-12">
+        <div class="card col-8">
+          <div class="card__head">
+            <div>
+              <div class="card__title">All 5 Paper Portfolios in Concert</div>
+              <div class="dim" style="font-size:11px">Side-by-side $5,000 paper NAV curves &amp; net yield alpha vs. Spot HODL benchmark</div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <div class="seg" id="yhChartSeg">
+                <button class="active" data-mode="nav">All 5 NAV</button>
+                <button data-mode="alpha">Yield Alpha ($)</button>
+              </div>
+              <div class="seg">
+                <button class="active">30D</button>
+                <button>90D</button>
+                <button>ALL</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="background:var(--bg-inset); border:1px solid var(--border-subtle); border-radius:6px; padding:12px;">
+            <svg id="yhSvg" viewBox="0 0 760 230" width="100%" height="230">
+              <g stroke="rgba(148,163,184,0.09)" stroke-dasharray="3 3">
+                <line x1="56" y1="24" x2="740" y2="24" />
+                <line x1="56" y1="74" x2="740" y2="74" />
+                <line x1="56" y1="124" x2="740" y2="124" />
+                <line x1="56" y1="174" x2="740" y2="174" />
+              </g>
+              <g fill="#64748b" font-family="JetBrains Mono" font-size="10" text-anchor="end">
+                <text x="48" y="28">$5,200</text>
+                <text x="48" y="78">$5,100</text>
+                <text x="48" y="128">$5,000</text>
+                <text x="48" y="178">$4,900</text>
+              </g>
+              <!-- Mode A Always-In Yield (teal) -->
+              <polyline fill="none" stroke="#2dd4bf" stroke-width="2.4" points="56,124 140,115 225,108 310,119 395,102 480,94 565,86 650,74 740,62" />
+              <!-- Mode B Trend (violet) -->
+              <polyline fill="none" stroke="#a78bfa" stroke-width="2" points="56,124 140,118 225,112 310,120 395,109 480,101 565,94 650,84 740,76" />
+              <!-- Mode B Trend + TVL (emerald) -->
+              <polyline fill="none" stroke="#10b981" stroke-width="1.8" points="56,124 140,119 225,114 310,121 395,111 480,104 565,98 650,89 740,81" />
+              <!-- Spot HODL benchmark (dashed amber) -->
+              <polyline fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="4 3" points="56,124 140,117 225,113 310,126 395,112 480,107 565,102 650,92 740,84" />
+              <!-- USDC Only (slate) -->
+              <polyline fill="none" stroke="#94a3b8" stroke-width="1.6" points="56,124 140,123 225,122 310,121 395,120 480,119 565,118 650,117 740,116" />
+              <g fill="#64748b" font-family="JetBrains Mono" font-size="10">
+                <text x="56" y="218">Day 1</text>
+                <text x="275" y="218">Day 4</text>
+                <text x="505" y="218">Day 8</text>
+                <text x="700" y="218">Day 11</text>
+              </g>
+            </svg>
+            <div style="display:flex; gap:14px; margin-top:8px; font-size:11px; color:var(--text-secondary); flex-wrap:wrap;">
+              <span><span class="swatch" style="background:#2dd4bf"></span>Mode A Yield ($5,125)</span>
+              <span><span class="swatch" style="background:#a78bfa"></span>Mode B Trend ($5,098)</span>
+              <span><span class="swatch" style="background:#10b981"></span>Mode B Trend+TVL ($5,091)</span>
+              <span><span class="swatch" style="background:#f59e0b"></span>Spot HODL ($5,084)</span>
+              <span><span class="swatch" style="background:#94a3b8"></span>USDC Only ($5,016)</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card col-4">
+          <div class="card__head">
+            <span class="card__title">Crash-Brake Radar &amp; Safety Gates</span>
+            <span class="pill pill--warn">1 WATCH</span>
+          </div>
+
+          <div class="radar-row">
+            <div class="kpi__sub"><strong>ETH vs 50d SMA</strong><span class="pill pill--gain">CLEAR · +4.6%</span></div>
+            <div class="kpi__sub mono"><span>Spot $3,410</span><span class="dim">SMA50 $3,260 · 0d below</span></div>
+          </div>
+
+          <div class="radar-row" style="border-color:rgba(245,158,11,0.4);">
+            <div class="kpi__sub"><strong>SOL vs 50d SMA</strong><span class="pill pill--warn">NEAR ±2% · +1.4%</span></div>
+            <div class="kpi__sub mono"><span>Spot $218.20</span><span class="dim">SMA50 $215.10 · 0d below</span></div>
+          </div>
+
+          <div class="radar-row">
+            <div class="kpi__sub"><strong>Combined DeFi TVL (60d Peak)</strong><span class="mono gain">-4.2% / -25%</span></div>
+            <div class="gauge__track">
+              <div class="gauge__fill" style="width:16.8%; background:var(--accent-yield)"></div>
+              <div class="gauge__tick" style="left:100%"></div>
+            </div>
+            <div class="kpi__sub mono dim"><span>$118.4B now</span><span>Peak $123.6B · OK</span></div>
+          </div>
+
+          <div style="border-top:1px solid var(--border-subtle); padding-top:8px; display:flex; flex-direction:column; gap:6px;">
+            <span class="card__label">Active Safety Gate Blocks</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <span class="pill pill--loss">2 Oracle Not Live</span>
+              <span class="pill pill--warn">4 TVL Below Floor</span>
+              <span class="pill">1 PT Expiry &lt;14d</span>
+              <span class="pill pill--gain">0 Bad Debt</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ROW 3: ALL-5 SCORECARD TABLE -->
+      <div class="card">
+        <div class="card__head">
+          <span class="card__title">$5,000 Paper Scorecard (All 5 Portfolios)</span>
+          <span class="dim mono" style="font-size:11px">Click a row to filter holdings &amp; trade blotter below</span>
+        </div>
+        <div class="table-wrap">
+          <table class="blotter" id="scorecardTable">
+            <thead>
+              <tr>
+                <th>Portfolio</th>
+                <th class="num">Started</th>
+                <th class="num">Now Worth</th>
+                <th class="num">Today</th>
+                <th class="num">Total PnL</th>
+                <th class="num">Extra vs HODL</th>
+                <th class="num">Max DD</th>
+                <th class="num">Moves</th>
+                <th class="num">Fees</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-pf="mode_a_5k" class="selected">
+                <td><span class="swatch" style="background:#2dd4bf"></span><strong>Mode A — Always-In Yield</strong></td>
+                <td class="num">$5,000</td><td class="num"><strong>$5,124.80</strong></td><td class="num gain">+$14.20</td>
+                <td class="num gain">+$124.80</td><td class="num gain">+$41.20</td><td class="num">-1.82%</td><td class="num">4</td><td class="num">$3.12</td>
+              </tr>
+              <tr data-pf="mode_b_trend_5k">
+                <td><span class="swatch" style="background:#a78bfa"></span><strong>Mode B — Crash Brake (trend_only)</strong></td>
+                <td class="num">$5,000</td><td class="num"><strong>$5,098.10</strong></td><td class="num gain">+$11.40</td>
+                <td class="num gain">+$98.10</td><td class="num gain">+$14.50</td><td class="num">-1.40%</td><td class="num">5</td><td class="num">$4.45</td>
+              </tr>
+              <tr data-pf="mode_b_trend_and_tvl_5k">
+                <td><span class="swatch" style="background:#10b981"></span><strong>Mode B — Crash Brake (trend_and_tvl)</strong></td>
+                <td class="num">$5,000</td><td class="num"><strong>$5,091.40</strong></td><td class="num gain">+$10.80</td>
+                <td class="num gain">+$91.40</td><td class="num gain">+$7.80</td><td class="num">-1.35%</td><td class="num">5</td><td class="num">$4.60</td>
+              </tr>
+              <tr data-pf="spot_hodl_5k">
+                <td><span class="swatch" style="background:#f59e0b"></span><span class="muted">Just Holding ETH/SOL (Benchmark)</span></td>
+                <td class="num">$5,000</td><td class="num">$5,083.60</td><td class="num gain">+$12.90</td>
+                <td class="num gain">+$83.60</td><td class="num dim">$0.00</td><td class="num">-2.10%</td><td class="num">0</td><td class="num">$0.00</td>
+              </tr>
+              <tr data-pf="usdc_only_5k">
+                <td><span class="swatch" style="background:#94a3b8"></span><strong>USDC Yield Only</strong></td>
+                <td class="num">$5,000</td><td class="num">$5,016.20</td><td class="num gain">+$1.48</td>
+                <td class="num gain">+$16.20</td><td class="num loss">-$67.40</td><td class="num">0.00%</td><td class="num">2</td><td class="num">$0.84</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ROW 4: 7-COL HOLDINGS/SCAN/SCALING + 5-COL ROTATIONS/BRIEFING -->
+      <div class="grid-12">
+        <div class="card col-7">
+          <div class="card__head">
+            <span class="card__title">DeFi Venues &amp; Capital Scaling</span>
+            <div class="seg" id="venueSeg">
+              <button class="active" data-v="holdings">Holdings</button>
+              <button data-v="scan">Top Ranked Scan</button>
+              <button data-v="scaling">Scaling $1k/$5k/$10k</button>
+            </div>
+          </div>
+
+          <div id="v-holdings" class="table-wrap">
+            <table class="blotter">
+              <thead>
+                <tr><th>Portfolio</th><th>Sleeve</th><th>Venue</th><th>Protocol / Chain</th><th class="num">Value</th><th class="num">Live APY</th><th class="num">Held</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><span class="pill pill--defi">Mode A</span></td><td>ETH</td><td><strong>Morpho Steakhouse WETH</strong></td><td class="muted">morpho · Base</td><td class="num">$2,568</td><td class="num gain">6.42%</td><td class="num">11d</td></tr>
+                <tr><td><span class="pill pill--defi">Mode A</span></td><td>SOL</td><td><strong>Kamino JitoSOL Multiply</strong></td><td class="muted">kamino · Solana</td><td class="num">$2,557</td><td class="num gain">9.18%</td><td class="num">8d</td></tr>
+                <tr><td><span class="pill">Mode B</span></td><td>ETH</td><td><strong>Morpho Steakhouse WETH</strong></td><td class="muted">morpho · Base</td><td class="num">$2,551</td><td class="num gain">6.42%</td><td class="num">11d</td></tr>
+                <tr><td><span class="pill">USDC</span></td><td>USDC</td><td><strong>Kamino Prime USDC</strong></td><td class="muted">kamino · Solana</td><td class="num">$5,016</td><td class="num gain">10.85%</td><td class="num">11d</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="v-scan" class="table-wrap" style="display:none;">
+            <table class="blotter">
+              <thead>
+                <tr><th>Sleeve</th><th>Top Venue</th><th>Protocol</th><th class="num">Score APY</th><th class="num">Live APY</th><th class="num">TVL</th><th class="num">Gas</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>ETH</td><td><strong>Morpho Steakhouse WETH</strong></td><td class="muted">morpho · Base</td><td class="num gain">6.15%</td><td class="num">6.42%</td><td class="num">$48.2M</td><td class="num">$0.25</td></tr>
+                <tr><td>SOL</td><td><strong>Kamino JitoSOL</strong></td><td class="muted">kamino · Solana</td><td class="num gain">8.90%</td><td class="num">9.18%</td><td class="num">$112M</td><td class="num">$0.05</td></tr>
+                <tr><td>USDC_EVM</td><td><strong>Morpho Gauntlet USDC</strong></td><td class="muted">morpho · Base</td><td class="num gain">9.40%</td><td class="num">9.72%</td><td class="num">$94.1M</td><td class="num">$0.25</td></tr>
+                <tr><td>USDC_SOL</td><td><strong>Kamino Prime USDC</strong></td><td class="muted">kamino · Solana</td><td class="num gain">10.45%</td><td class="num">10.85%</td><td class="num">$165M</td><td class="num">$0.05</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="v-scaling" class="table-wrap" style="display:none;">
+            <table class="blotter">
+              <thead>
+                <tr><th>Mode A Tier</th><th class="num">Capital</th><th class="num">Now Worth</th><th class="num">Ann. Friction</th><th class="num">L1 Pendle Active</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Small (L2/Solana only)</td><td class="num">$1,000</td><td class="num">$1,024.10</td><td class="num gain">0.34%/yr</td><td class="num muted">No</td></tr>
+                <tr><td><strong>Core ($5,000)</strong></td><td class="num">$5,000</td><td class="num">$5,124.80</td><td class="num gain">0.21%/yr</td><td class="num muted">No</td></tr>
+                <tr><td>Scaled (incl. L1 Pendle)</td><td class="num">$10,000</td><td class="num">$10,271.40</td><td class="num gain">0.28%/yr</td><td class="num gain">Yes</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card col-5">
+          <div class="card__head">
+            <span class="card__title">Rotations &amp; Daily Briefings</span>
+            <div class="seg" id="rightSeg">
+              <button class="active" data-r="trades">Trade Blotter</button>
+              <button data-r="briefing">Briefing (MD)</button>
+            </div>
+          </div>
+
+          <div id="r-trades" class="table-wrap">
+            <table class="blotter">
+              <thead>
+                <tr><th>Date</th><th>Portfolio</th><th>Action</th><th>Venue</th><th class="num">Cost</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="mono muted">12-04</td><td>Mode A</td><td><span class="pill pill--defi">ROTATE</span></td><td>Sanctum → Kamino JitoSOL</td><td class="num">$0.42</td></tr>
+                <tr><td class="mono muted">12-02</td><td>Mode B</td><td><span class="pill pill--warn">RISK_OFF</span></td><td>SOL → Kamino USDC</td><td class="num">$0.55</td></tr>
+                <tr><td class="mono muted">11-26</td><td>Mode A</td><td><span class="pill pill--gain">ENTER</span></td><td>Morpho Steakhouse WETH</td><td class="num">$0.88</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="r-briefing" style="display:none;">
+            <div class="briefing-md"># Daily Paper-Trading Briefing — 2026-12-06 (Day 11)
+Data freshness: OK · Paper trial day 11 of 14+ needed
+
+## Risk / Action Alerts
+- SOL is within 2% of its 50-day average crash-brake trigger
+
+## 1. Today's $5,000 Paper Scorecard
+Mode A ($5,124.80) leads Spot HODL ($5,083.60) by +$41.20 net of fees.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         TAB: COMMAND CENTER (Showing Row 4 Yield Harvester 5-Portfolio Strip)
+         ===================================================================== -->
+    <section class="tab-panel" id="tab-command">
+      <div class="card" style="opacity:0.55; border-style:dashed;">
+        <span class="card__label">Existing Command Center Rows 1–3 (Unchanged: 5 Hero KPIs · 80/20 Chart + Strategies Active/Inactive · Open Positions + Decisions)</span>
+      </div>
+
+      <!-- NEW ROW 4: COMPACT 12-COL YIELD HARVESTER 5-PORTFOLIO SUMMARY STRIP -->
+      <div class="card">
+        <div class="card__head">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="card__title">Yield Harvester · DeFi Paper Trial</span>
+            <span class="pill pill--defi">DEFI · PAPER</span>
+            <span class="pill pill--gain">FRESH</span>
+            <span class="pill">DAY 11 / 14</span>
+            <span class="pill pill--warn">1 ALERT</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="chip">ETH <strong class="gain">+4.6%</strong></span>
+            <span class="chip">SOL <strong class="warn">+1.4% ⚠</strong></span>
+            <span class="chip">TVL <strong class="gain">OK</strong></span>
+            <button class="btn-ghost" type="button" data-jump="yield">Open Yield →</button>
+          </div>
+        </div>
+
+        <div class="pf-strip">
+          <button class="pf-tile" type="button" data-jump="yield">
+            <span class="pf-tile__name"><span class="swatch" style="background:#2dd4bf"></span>Mode A · Always-In</span>
+            <div class="kpi__row"><span class="pf-tile__val">$5,125</span><span class="mono gain">+2.50%</span></div>
+            <div class="kpi__sub"><span class="gain mono">+$41.20 vs HODL</span><span class="dim mono">DD -1.8%</span></div>
+          </button>
+          <button class="pf-tile" type="button" data-jump="yield">
+            <span class="pf-tile__name"><span class="swatch" style="background:#a78bfa"></span>Mode B · Trend Brake</span>
+            <div class="kpi__row"><span class="pf-tile__val">$5,098</span><span class="mono gain">+1.96%</span></div>
+            <div class="kpi__sub"><span class="gain mono">+$14.50 vs HODL</span><span class="dim mono">DD -1.4%</span></div>
+          </button>
+          <button class="pf-tile" type="button" data-jump="yield">
+            <span class="pf-tile__name"><span class="swatch" style="background:#10b981"></span>Mode B · Trend+TVL</span>
+            <div class="kpi__row"><span class="pf-tile__val">$5,091</span><span class="mono gain">+1.83%</span></div>
+            <div class="kpi__sub"><span class="gain mono">+$7.80 vs HODL</span><span class="dim mono">DD -1.4%</span></div>
+          </button>
+          <button class="pf-tile" type="button" data-jump="yield">
+            <span class="pf-tile__name"><span class="swatch" style="background:#f59e0b"></span>Spot HODL Benchmark</span>
+            <div class="kpi__row"><span class="pf-tile__val">$5,084</span><span class="mono gain">+1.67%</span></div>
+            <div class="kpi__sub"><span class="dim mono">Baseline ($0.00)</span><span class="dim mono">DD -2.1%</span></div>
+          </button>
+          <button class="pf-tile" type="button" data-jump="yield">
+            <span class="pf-tile__name"><span class="swatch" style="background:#94a3b8"></span>USDC Yield Only</span>
+            <div class="kpi__row"><span class="pf-tile__val">$5,016</span><span class="mono gain">+0.32%</span></div>
+            <div class="kpi__sub"><span class="loss mono">-$67.40 vs HODL</span><span class="dim mono">DD 0.0%</span></div>
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const tabs = document.querySelectorAll('.nav__tab');
+    const panels = document.querySelectorAll('.tab-panel');
+    function openTab(id) {
+      if (id !== 'yield' && id !== 'command') return;
+      tabs.forEach(t => t.classList.toggle('nav__tab--active', t.dataset.tab === id));
+      panels.forEach(p => p.classList.toggle('active', p.id === 'tab-' + id));
+    }
+    tabs.forEach(t => t.addEventListener('click', () => openTab(t.dataset.tab)));
+    document.querySelectorAll('[data-jump]').forEach(el => el.addEventListener('click', () => openTab(el.dataset.jump)));
+
+    document.querySelectorAll('#venueSeg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#venueSeg button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        ['holdings', 'scan', 'scaling'].forEach(k => {
+          document.getElementById('v-' + k).style.display = btn.dataset.v === k ? '' : 'none';
+        });
+      });
+    });
+
+    document.querySelectorAll('#rightSeg button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#rightSeg button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        ['trades', 'briefing'].forEach(k => {
+          document.getElementById('r-' + k).style.display = btn.dataset.r === k ? '' : 'none';
+        });
+      });
+    });
+
+    document.querySelectorAll('#scorecardTable tbody tr').forEach(tr => {
+      tr.addEventListener('click', () => {
+        document.querySelectorAll('#scorecardTable tbody tr').forEach(r => r.classList.remove('selected'));
+        tr.classList.add('selected');
+      });
+    });
+  </script>
+</body>
+</html>

@@ -613,7 +613,7 @@ export const api = {
   status: () => request<StatusOut>("/api/status"),
   yieldSummary: () => request<YieldSummaryOut>("/api/yield/summary"),
   yieldNav: (window?: "30D" | "90D" | "ALL") =>
-    request<YieldNavOut>(`/api/yield/nav${window && window !== "ALL" ? `?window=${window}` : ""}`),
+    request<YieldNavOut>(`/api/yield/nav${window && window !== "ALL" ? `?days=${window === "30D" ? 30 : 90}` : ""}`),
   yieldTrades: () => request<YieldTradesOut>("/api/yield/trades"),
   yieldBriefings: () => request<YieldBriefingsOut>("/api/yield/briefings"),
   yieldBriefing: (date: string) =>

@@ -88,10 +88,11 @@ P7.3 (Frontend — Devin Standard+: Unified Strategies page replacing Shadow+Pos
 
 | Spec | Branch Slug | Target Model | ~Scope | Depends On | Status |
 |---|---|---|---|---|---|
-| `P7.0` | `devin/p7.0-unified-strategies-api` | **Devin Lite** | ~280 LOC Py + tests | `main` | Ready |
-| `P7.1` | `devin/p7.1-ui-design-system-and-primitives` | **Devin Standard+** | ~420 LOC TSX/CSS + Vitest | `P7.0` | Queued |
-| `P7.2` | `devin/p7.2-command-center-overview` | **Devin Standard+** | ~320 LOC TSX + Vitest | `P7.1` | Queued |
-| `P7.3` | `devin/p7.3-strategies-regime-and-cleanup` | **Devin Standard+** | ~420 LOC TSX + Vitest | `P7.2` | Queued |
+| `P7.0` | `devin/p7.0-unified-strategies-api` | **Devin Lite** | ~280 LOC Py + tests | `main` | Merged (#126) |
+| `P7.1` | `devin/p7.1-ui-design-system-and-primitives` | **Devin Standard+** | ~420 LOC TSX/CSS + Vitest | `P7.0` | Merged (#127) |
+| `P7.2` | `devin/p7.2-command-center-overview` | **Devin Standard+** | ~320 LOC TSX + Vitest | `P7.1` | Merged (#128) |
+| `P7.3` | `devin/p7.3-strategies-regime-and-cleanup` | **Devin Standard+** | ~420 LOC TSX + Vitest | `P7.2` | Merged (#129) |
+| `P7.4` | `devin/p7.4-paper-fill-monotonic-and-decimal-fmt` | **Devin Lite** | ~110 LOC Py + tests | `main` | Ready |
 
 ---
 
@@ -554,3 +555,86 @@ P7.3 (Frontend — Devin Standard+: Unified Strategies page replacing Shadow+Pos
   - `npm run build && npm test` is 100% green.
   - Screenshots of `Strategies` and `Regime & Rules` via `/?fixture=demo` are attached to the PR matching `docs/mockup-phase7.html`.
 - **Out of scope:** Removing backend `/api/shadow` route (optional housekeeping PR later) or altering live trading/risk engine behavior.
+
+---
+
+### P7.4 Paper Fill Monotonic Timestamps, One-Shot Paper Repair CLI & Clean Decimal Error Formatting
+
+- **Goal:**
+  1. Fix the root cause of persistent paper-mode `PROBLEM: Ledger cannot be replayed from fills: cannot sell ... only ... held` watchdog alarms: in paper mode, `PingPongWorker._settle()` (and emergency-stop/flatten) books fills at wall-clock `now` via `PaperAdapter.fill_now()`, while `PaperAdapter.poll_fills()` stamps 5m-candle fills at `candle.open_time + 5m` (which can be earlier than an already-applied `fill_now` fill once the candle lands seconds later). When `accounting.replay()` sorts by `Fill.time`, the later sell sorts before the earlier buy that funded it and permanently wedges the watchdog alarm.
+  2. Keep the watchdog ledger replay check **100% enabled and strict** in both `paper` and `live` modes (never silence or weaken ledger integrity checks!), while enforcing strictly monotonic fill timestamps in `PaperAdapter` and savepoint-guarded `apply_fill` in paper `PingPongWorker._settle()`.
+  3. Add a strictly paper-only idempotent repair helper + CLI (`python -m trader.ledger repair-paper-timestamps [--apply]`) to fix any already-inverted historical `paper` `fills.time` rows in an existing Postgres database (dry-run by default; verifies `accounting.replay()` succeeds cleanly; refuses `live` mode).
+  4. Strip 18-decimal trailing zeros (`0.004137310000000000` → `0.00413731`) in all ledger/watchdog/reconcile error and alarm strings via a shared `accounting.fmt_decimal()` helper (no scientific notation).
+- **Depends on:** `main`.
+- **Execution model:** **Devin Lite**.
+- **Branch:** `devin/p7.4-paper-fill-monotonic-and-decimal-fmt`.
+- **Read budget:**
+  - `src/trader/ledger/accounting.py` (all, 285 lines)
+  - `src/trader/execution/paper.py` (lines 100–200)
+  - `src/trader/execution/ping_pong.py` (lines 243–299)
+  - `src/trader/ops/watchdog.py` (lines 158–207)
+  - `src/trader/execution/reconcile.py` (lines 80–135)
+- **Files:**
+  - `src/trader/ledger/accounting.py`
+  - `src/trader/ledger/__main__.py` *(new)*
+  - `src/trader/execution/paper.py`
+  - `src/trader/execution/ping_pong.py`
+  - `src/trader/ops/watchdog.py`
+  - `src/trader/execution/reconcile.py`
+  - `tests/ledger/test_paper_replay_monotonic.py` *(new)*
+- **Interfaces & Exact Steps:**
+  1. **`src/trader/ledger/accounting.py`:**
+     - Add pure formatter:
+       ```python
+       def fmt_decimal(x: Decimal) -> str:
+           """Format a Decimal without trailing fractional zeros or scientific notation."""
+           norm = x.normalize()
+           if norm == 0:
+               return "0"
+           return format(norm, "f")
+       ```
+     - Use `fmt_decimal(...)` in every `ValueError` message in `_apply()` (lines 84, 88, 94) and `cost_basis()` (lines 158, 163), e.g. `f"cannot sell {fmt_decimal(qty)} {base}: only {fmt_decimal(held)} held"`.
+     - In `_replay()`, make the sort key explicitly tie-break equal timestamps by `Fill.id` (`(step[0], step[1], step[3][0].id if step[3] is not None else 0)`).
+     - Add strictly paper-only repair helper:
+       ```python
+       def repair_paper_fill_timestamps(
+           session: Session, *, apply: bool = False
+       ) -> int:
+           """Clamp out-of-order paper ``fills.time`` rows to be monotonic in ``Fill.id`` order.
+
+           Never touches ``live`` or ``shadow`` fills. When ``apply=False`` (dry run),
+           counts rows that would be adjusted without mutating them. When ``apply=True``,
+           updates ``fill.time = prev_time`` inside a savepoint and verifies
+           ``replay(session, "paper")`` succeeds before returning the adjusted count.
+           """
+       ```
+       - Query all `(Fill, Order)` where `Order.mode == "paper"` and `Order.shadow.is_(False)` ordered by `Fill.id`.
+       - Track `prev_time: datetime | None = None`; whenever `prev_time is not None and fill.time < prev_time`, count it (and when `apply=True`, set `fill.time = prev_time`).
+       - When `apply=True` and `count > 0`, run `session.flush()` and `replay(session, "paper")` inside `with session.begin_nested():` so any genuinely broken ledger raises and rolls back cleanly.
+  2. **`src/trader/ledger/__main__.py` (new):**
+     - Minimal `argparse` CLI with subcommand `repair-paper-timestamps [--apply]`.
+     - Checks `get_settings().mode`: if `mode != "paper"`, prints an error to `stderr` and exits with code `1` (never touches a live deployment).
+     - Prints how many paper fill timestamps need repair (dry run) or were repaired and verified via `accounting.replay(session, "paper")` (`--apply`).
+  3. **`src/trader/execution/paper.py`:**
+     - Add helper `_last_fill_time(self) -> datetime | None` querying `func.max(Fill.time)` joined with `Order` where `Order.mode == self._mode` and `Order.shadow.is_(False)`.
+     - In `poll_fills(self, since)`:
+       - Before building `candidates`, fetch `floor_time = self._last_fill_time()`.
+       - For each candidate (when `not order.shadow`), clamp `fill_time = max(candle.open_time + _PERIOD, floor_time)` if `floor_time is not None` else `candle.open_time + _PERIOD`.
+       - After sorting candidates, enforce monotonicity across the emitted batch (`if floor_time is not None and time < floor_time: time = floor_time; floor_time = time`) so `poll_fills` never emits a fill earlier than an already-recorded fill or an earlier fill in the same batch.
+     - In `fill_now(self, order, price, time, maker=False)`:
+       - When `not order.shadow`, fetch `floor_time = self._last_fill_time()` and clamp `time = max(time, floor_time)` if `floor_time is not None` else `time`.
+  4. **`src/trader/execution/ping_pong.py` (`_settle()`, ~L261–271):**
+     - Wrap the paper `PaperAdapter` fill application (`session.add(fill)` + `accounting.apply_fill(session, fill)`) in `with session.begin_nested():` catching `ValueError` just like the live path (lines 275–297): mark `order.status = "rejected"` and log a `fill_rejected` warning/error event instead of leaving a half-applied state or crashing the tick.
+  5. **`src/trader/ops/watchdog.py` (~L194) & `src/trader/execution/reconcile.py` (~L125):**
+     - Format balance diff numbers with `accounting.fmt_decimal(...)` so mismatch alarms never show 18 trailing zeros.
+- **Tests (`tests/ledger/test_paper_replay_monotonic.py` new):**
+  1. `fmt_decimal`: tests `Decimal("0.004137310000000000") == "0.00413731"`, `Decimal("1000.000000000000000000") == "1000"`, `Decimal("0.000000010000000000") == "0.00000001"`, `Decimal("-0.000000000000000000") == "0"`.
+  2. Error message formatting: `_apply` oversell error says `cannot sell 0.00413731 BTC: only 0.00413564 held` (no trailing zeros).
+  3. Monotonic paper fills regression: book a `fill_now` BUY at `14:05:10`, then run `PaperAdapter.poll_fills()` on a `14:00–14:05` candle filling a SELL whose raw candle close is `14:05:00` → assert the SELL fill is clamped to `>= 14:05:10` and `accounting.replay(session, "paper")` succeeds with zero errors!
+  4. `repair_paper_fill_timestamps`: seed an inverted paper BUY (`id=1, time=14:05:10`) + SELL (`id=2, time=14:05:00`) where `replay()` fails before repair → dry run (`apply=False`) returns `1` without mutating; `apply=True` returns `1`, clamps SELL to `14:05:10`, and `accounting.replay()` succeeds cleanly; live-mode fills are untouched.
+  5. Paper `PingPongWorker._settle()`: an oversell attempt on a stale resting paper sell order rolls back cleanly inside the savepoint, marks the order `rejected`, and leaves `accounting.replay()` intact.
+- **Done when:**
+  - All new and existing pytest tests pass (`ruff check .`, `ruff format --check .`, `mypy src/trader`, `pytest -q --tb=short` all green).
+  - `tests/backtest/test_baseline_regression.py` passes untouched.
+  - Watchdog ledger replay stays 100% active in both `paper` and `live` modes (no alarms suppressed).
+- **Out of scope:** Suppressing or weakening `watchdog` or `reconcile` alarms; altering live order placement, approval gates, or the `35%` halt.

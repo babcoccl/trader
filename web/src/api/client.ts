@@ -587,6 +587,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export type YieldJson = Record<string, unknown>;
+
+export interface YieldSummaryOut extends YieldJson {
+  configured: boolean;
+  reachable: boolean;
+  error?: string | null;
+  health?: YieldJson | null;
+  scan?: YieldJson | null;
+  briefing?: YieldJson | null;
+}
+
+export type YieldNavOut = YieldJson[] | YieldJson;
+export type YieldTradesOut = YieldJson[] | YieldJson;
+export type YieldBriefingsOut = Array<YieldJson | string> | YieldJson;
+export type YieldBriefingDocOut = YieldJson | string;
+
 export const api = {
   login: (password: string) =>
     request<{ status: string }>("/api/login", {
@@ -595,6 +611,13 @@ export const api = {
     }),
   logout: () => request<{ status: string }>("/api/logout", { method: "POST" }),
   status: () => request<StatusOut>("/api/status"),
+  yieldSummary: () => request<YieldSummaryOut>("/api/yield/summary"),
+  yieldNav: (window?: "30D" | "90D" | "ALL") =>
+    request<YieldNavOut>(`/api/yield/nav${window && window !== "ALL" ? `?days=${window === "30D" ? 30 : 90}` : ""}`),
+  yieldTrades: () => request<YieldTradesOut>("/api/yield/trades"),
+  yieldBriefings: () => request<YieldBriefingsOut>("/api/yield/briefings"),
+  yieldBriefing: (date: string) =>
+    request<YieldBriefingDocOut>(`/api/yield/briefings/${encodeURIComponent(date)}`),
   strategies: () => request<StrategiesOut>("/api/strategies"),
   decisions: (params?: { cycle?: string; limit?: number; before?: string }) => {
     const q = new URLSearchParams();

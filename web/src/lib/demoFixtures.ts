@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import type { RulesOut, StatusOut, StrategiesOut } from "../api/client";
+import type { RulesOut, StatusOut, StrategiesOut, YieldJson } from "../api/client";
 
 function iso(msAgo = 0): string {
   return new Date(Date.now() - msAgo).toISOString();
@@ -350,11 +350,181 @@ function makeRules(): RulesOut {
   };
 }
 
+const yieldPortfolioNames: Record<string, string> = {
+  mode_a_5k: "Mode A Yield",
+  mode_b_trend_5k: "Mode B Trend",
+  mode_b_trend_and_tvl_5k: "Mode B Trend+TVL",
+  usdc_only_5k: "USDC Only",
+  spot_hodl_5k: "Spot HODL",
+};
+
+function yieldScorecardRow(
+  portfolio: string,
+  value: number,
+  today: number,
+  extraVsHodl: number | null,
+  maxDd: number,
+  moves: number,
+  fees: number,
+): YieldJson {
+  return {
+    portfolio,
+    label: yieldPortfolioNames[portfolio],
+    started: day(13 * 24 * 3600_000),
+    value_usd: value.toFixed(2),
+    today_usd: today.toFixed(2),
+    total_pnl_usd: (value - 5000).toFixed(2),
+    total_return_pct: (value - 5000) / 5000,
+    extra_vs_hodl_usd: extraVsHodl === null ? null : extraVsHodl.toFixed(2),
+    max_drawdown_pct: maxDd,
+    moves,
+    fees_usd: fees.toFixed(2),
+  };
+}
+
+export const demoYieldNav: YieldJson = (() => {
+  const rows: YieldJson[] = [];
+  for (let i = 0; i < 14; i += 1) {
+    const t = i / 13;
+    const wave = Math.sin(i / 2.4) * 11;
+    const date = day((13 - i) * 24 * 3600_000);
+    const values: Record<string, number> = {
+      mode_a_5k: 5000 + 124.8 * t + wave,
+      mode_b_trend_5k: 5000 + 98.4 * t + wave * 0.72,
+      mode_b_trend_and_tvl_5k: 5000 + 91.2 * t + wave * 0.62,
+      usdc_only_5k: 5000 + 16.4 * t,
+      spot_hodl_5k: 5000 + 83.6 * t + wave * 0.86,
+    };
+    for (const [portfolio, nav] of Object.entries(values)) {
+      rows.push({
+        date,
+        portfolio_id: portfolio,
+        nav: Number(nav.toFixed(2)),
+        yield_alpha_usd: Number((nav - values.spot_hodl_5k).toFixed(2)),
+      });
+    }
+  }
+  return { configured: true, reachable: true, count: rows.length, rows };
+})();
+
+export const demoYieldSummary: YieldJson = {
+  configured: true,
+  reachable: true,
+  error: null,
+  health: {
+    status: "degraded",
+    last_snapshot_at: iso(31 * 60_000),
+    sources_ok: 6,
+    sources_total: 6,
+    stale: false,
+  },
+  scan: {
+    generated_at: iso(35 * 60_000),
+    rankings: [
+      { sleeve: "ETH Core", venue: "Pendle", protocol: "Pendle", chain: "Ethereum", pool: "PT-weETH-27JUN", score_apy: 0.084, live_apy: 0.079, tvl_usd: 182_000_000, gas_usd: 3.2, oracle: "live" },
+      { sleeve: "ETH Core", venue: "Aave v3", protocol: "Aave", chain: "Ethereum", pool: "wstETH", score_apy: 0.041, live_apy: 0.039, tvl_usd: 6_400_000_000, gas_usd: 2.1, oracle: "live" },
+      { sleeve: "SOL Core", venue: "Kamino", protocol: "Kamino", chain: "Solana", pool: "JitoSOL", score_apy: 0.072, live_apy: 0.071, tvl_usd: 410_000_000, gas_usd: 0.02, oracle: "live" },
+      { sleeve: "Stable Carry", venue: "Ethena", protocol: "Ethena", chain: "Ethereum", pool: "sUSDe", score_apy: 0.068, live_apy: 0.066, tvl_usd: 3_100_000_000, gas_usd: 2.8, oracle: "live" },
+      { sleeve: "Stable Carry", venue: "Sky", protocol: "Sky", chain: "Ethereum", pool: "sUSDS", score_apy: 0.052, live_apy: 0.051, tvl_usd: 1_800_000_000, gas_usd: 2.4, oracle: "live" },
+    ],
+  },
+  briefing: {
+    date: day(0),
+    fresh: true,
+    alerts: ["SOL is within 2% of its 50-day average crash-brake trigger (+1.4% above SMA50)."],
+    scorecard: [
+      yieldScorecardRow("mode_a_5k", 5124.8, 8.24, 41.2, -0.012, 9, 4.21),
+      yieldScorecardRow("mode_b_trend_5k", 5098.4, 5.11, 14.8, -0.017, 7, 3.74),
+      yieldScorecardRow("mode_b_trend_and_tvl_5k", 5091.2, 4.66, 7.6, -0.015, 8, 3.91),
+      yieldScorecardRow("usdc_only_5k", 5016.4, 1.12, -67.2, 0, 2, 0.38),
+      yieldScorecardRow("spot_hodl_5k", 5083.6, 4.92, null, -0.024, 0, 0),
+    ],
+    readiness: {
+      days_completed: 11,
+      days_required: 14,
+      passed: false,
+      stale_freezes: 0,
+      duplicate_checks: 0,
+    },
+    coin_growth: {
+      mode_a_5k: { eth_pct: 0.0024, sol_pct: 0.0041, venue_count: 5 },
+    },
+    friction: {
+      mode_a_annualized_pct: 0.0021,
+    },
+    crash_brake: {
+      eth: { spot: 3410, sma50: 3260, pct_from_sma: 0.046, days_below_sma: 0, status: "clear" },
+      sol: { spot: 212.4, sma50: 209.5, pct_from_sma: 0.014, days_below_sma: 0, status: "near" },
+    },
+    defi_tvl: {
+      current_usd: 118_400_000_000,
+      peak_60d_usd: 134_200_000_000,
+      vs_peak_pct: -0.118,
+      trigger_pct: -0.25,
+    },
+    scan_blocks: {
+      oracle_not_live: 0,
+      tvl_below_floor: 1,
+      pt_expiry_too_close: 0,
+      bad_debt_quarantine: 0,
+    },
+    holdings: [
+      { portfolio: "mode_a_5k", sleeve: "ETH Core", venue: "Pendle", protocol: "Pendle", chain: "Ethereum", asset: "PT-weETH", value_usd: "1240.20", live_apy: 0.079, days_held: 11 },
+      { portfolio: "mode_a_5k", sleeve: "SOL Core", venue: "Kamino", protocol: "Kamino", chain: "Solana", asset: "JitoSOL", value_usd: "986.40", live_apy: 0.071, days_held: 11 },
+      { portfolio: "mode_a_5k", sleeve: "Stable Carry", venue: "Ethena", protocol: "Ethena", chain: "Ethereum", asset: "sUSDe", value_usd: "1112.70", live_apy: 0.066, days_held: 9 },
+      { portfolio: "mode_b_trend_5k", sleeve: "ETH Core", venue: "Aave v3", protocol: "Aave", chain: "Ethereum", asset: "wstETH", value_usd: "1420.80", live_apy: 0.039, days_held: 11 },
+      { portfolio: "mode_b_trend_5k", sleeve: "Stable Carry", venue: "Sky", protocol: "Sky", chain: "Ethereum", asset: "sUSDS", value_usd: "1008.20", live_apy: 0.051, days_held: 7 },
+      { portfolio: "mode_b_trend_and_tvl_5k", sleeve: "ETH Core", venue: "Pendle", protocol: "Pendle", chain: "Ethereum", asset: "PT-eETH", value_usd: "1322.10", live_apy: 0.074, days_held: 10 },
+      { portfolio: "mode_b_trend_and_tvl_5k", sleeve: "SOL Core", venue: "Kamino", protocol: "Kamino", chain: "Solana", asset: "JitoSOL", value_usd: "903.30", live_apy: 0.071, days_held: 10 },
+      { portfolio: "usdc_only_5k", sleeve: "Stable Carry", venue: "Sky", protocol: "Sky", chain: "Ethereum", asset: "sUSDS", value_usd: "5016.40", live_apy: 0.051, days_held: 13 },
+    ],
+    scan_top: [
+      { sleeve: "ETH Core", venue: "Pendle", protocol: "Pendle", chain: "Ethereum", pool: "PT-weETH-27JUN", score_apy: 0.084, live_apy: 0.079, tvl_usd: 182_000_000, gas_usd: 3.2, oracle: "live" },
+      { sleeve: "SOL Core", venue: "Kamino", protocol: "Kamino", chain: "Solana", pool: "JitoSOL", score_apy: 0.072, live_apy: 0.071, tvl_usd: 410_000_000, gas_usd: 0.02, oracle: "live" },
+      { sleeve: "Stable Carry", venue: "Ethena", protocol: "Ethena", chain: "Ethereum", pool: "sUSDe", score_apy: 0.068, live_apy: 0.066, tvl_usd: 3_100_000_000, gas_usd: 2.8, oracle: "live" },
+    ],
+    scaling: [
+      { size: "$1k", annualized_friction_pct: 0.0118, l1_pendle_active: false, note: "Ethereum gas dominates; L2 preferred" },
+      { size: "$5k", annualized_friction_pct: 0.0021, l1_pendle_active: true, note: "Inside 0.50%/yr gate" },
+      { size: "$10k", annualized_friction_pct: 0.0011, l1_pendle_active: true, note: "Deeper Pendle clips available" },
+    ],
+  },
+};
+
+export const demoYieldTrades: YieldJson = {
+  configured: true,
+  reachable: true,
+  count: 6,
+  rows: [
+  { time: iso(2 * 3600_000), portfolio_id: "mode_a_5k", action: "ROTATE", venue: "Pendle", asset: "PT-weETH", amount: "0.361", cost_usd: "1240.20", reason: "Score APY advantage exceeded rotation threshold" },
+  { time: iso(7 * 3600_000), portfolio_id: "mode_b_trend_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "1008.20", cost_usd: "1008.20", reason: "Trend gate reopened" },
+  { time: iso(28 * 3600_000), portfolio_id: "mode_b_trend_and_tvl_5k", action: "ENTER", venue: "Kamino", asset: "JitoSOL", amount: "4.22", cost_usd: "903.30", reason: "TVL confirmation active" },
+  { time: iso(52 * 3600_000), portfolio_id: "mode_a_5k", action: "RISK_ON", venue: "Ethena", asset: "sUSDe", amount: "1112.70", cost_usd: "1112.70", reason: "Crash brake cleared" },
+  { time: iso(76 * 3600_000), portfolio_id: "mode_b_trend_5k", action: "RISK_OFF", venue: "Aave v3", asset: "wstETH", amount: "0.118", cost_usd: "402.10", reason: "SOL trend check failed" },
+  { time: iso(100 * 3600_000), portfolio_id: "usdc_only_5k", action: "ENTER", venue: "Sky", asset: "sUSDS", amount: "5016.40", cost_usd: "5016.40", reason: "Initial stable carry allocation" },
+  ],
+};
+
+export const demoYieldBriefings: YieldJson = {
+  configured: true,
+  reachable: true,
+  dates: [day(0), day(24 * 3600_000), day(2 * 24 * 3600_000)],
+};
+
+export const demoYieldBriefingDoc: YieldJson = {
+  date: day(0),
+  markdown: `# DeFi Paper Trial Briefing — ${day(0)}\n\n## Portfolio concert\nMode A leads the trial at $5,124.80, $41.20 ahead of Spot HODL.\n\n## Safety gates\nSOL remains within 2% of SMA50. One scan candidate is blocked by the TVL floor.\n\n## Operations\nNo stale freezes. No duplicate ledger checks. Phase 2D readiness is day 11 of 14.`,
+};
+
 function fixtureData(): Record<string, unknown> {
   const strategies = makeStrategies();
   const spot = strategies.strategies[0].open_positions;
   return {
     "/api/status": demoStatus,
+    "/api/yield/summary": demoYieldSummary,
+    "/api/yield/nav": demoYieldNav,
+    "/api/yield/trades": demoYieldTrades,
+    "/api/yield/briefings": demoYieldBriefings,
     "/api/strategies": strategies,
     "/api/rules": makeRules(),
     "/api/decisions": [
@@ -535,6 +705,7 @@ export function demoFixtureResponse<T>(path: string): T | undefined {
     const rows = cache[clean] as { cycle?: string }[];
     return (cycle ? rows.filter((row) => row.cycle === cycle) : rows) as T;
   }
+  if (clean.startsWith("/api/yield/briefings/")) return demoYieldBriefingDoc as T;
   if (clean in cache) return cache[clean] as T;
   const collection = Object.keys(cache)
     .filter((key) => clean.startsWith(`${key}/`))

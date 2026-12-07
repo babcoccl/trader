@@ -376,3 +376,46 @@ def test_position_survives_symbol_frame_end_without_keyerror() -> None:
     assert len(res.equity) == len(eth.index.union(sol.index))
     assert res.equity.notna().all()
     assert any(t["symbol"] == "ETH-USD" and not t["closing"] for t in res.trades)
+
+
+def test_close_mode_zero_atr_bar_touches_both_triggers_and_skips() -> None:
+    """Perfectly flat bars give a zero ATR: both triggers sit at the prior
+    close, so a flat close touches both and the entry is skipped."""
+    df = _flat_4h(30, price=100.0, half_range=0.0)
+    res = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df},
+        COST,
+        entry_mode="close_confirm",
+        allow_short=True,
+        entry_slippage_bps=0.0,
+    )
+    assert res.trades == []
+
+
+def test_intrabar_entry_with_trailing_stop_ratchets_same_bar() -> None:
+    """The intrabar_stop + trailing_stop combination ratchets the stop on
+    the entry bar itself."""
+    df = _flat_4h(35, price=100.0, half_range=0.5)
+    # Entry bar low stays above the stop so the position survives to be
+    # ratcheted on the entry bar itself.
+    df.iloc[20] = [100.0, 103.5, 102.0, 103.0]
+    df.iloc[21] = [103.0, 106.0, 102.8, 105.5]
+    df.iloc[22] = [105.5, 109.0, 105.0, 108.5]
+    df.iloc[23] = [108.5, 112.0, 108.0, 111.5]
+    df.iloc[24] = [111.5, 111.6, 105.0, 106.0]
+    res = engine.run_intraday_vol_breakout_perp(
+        {"ETH-USD": df},
+        COST,
+        entry_mode="intrabar_stop",
+        exit_mode="trailing_stop",
+        allow_short=False,
+        target_atr_mult=2.0,
+        stop_atr_mult=1.0,
+        trail_atr_mult=1.5,
+        max_hold_bars=12,
+        entry_slippage_bps=0.0,
+    )
+    entries = [t for t in res.trades if not t["closing"]]
+    exits = [t for t in res.trades if t["closing"]]
+    assert len(entries) == 1
+    assert exits, "expected the trailed stop to fire"

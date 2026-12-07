@@ -266,3 +266,99 @@ def test_data_status_bounded_by_end_cutoff() -> None:
     rows_full = factors.run_board(assets=("BTC",), horizons=(1,))
     etf_full = next(r for r in rows_full if r["factor"] == "etf_flow_streak_5d")
     assert etf_full["data_status"] == "ok"
+
+
+def test_validate_param_overrides_unknown_param() -> None:
+    with pytest.raises(ValueError, match="unknown param 'nope'"):
+        factors.validate_param_overrides({"vol_compression_pct": {"nope": 5}})
+
+
+def test_validate_param_overrides_non_numeric() -> None:
+    with pytest.raises(ValueError, match="must be numeric"):
+        factors.validate_param_overrides({"vol_compression_pct": {"window": "20"}})
+    with pytest.raises(ValueError, match="must be numeric"):
+        factors.validate_param_overrides({"vol_compression_pct": {"window": True}})
+
+
+def test_intraday_and_ohlc_missing_sources_yield_nan(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(service, "load_intraday", lambda *a, **k: None)
+    monkeypatch.setattr(service, "FIXTURE", tmp_path / "nope.csv")
+    closes = pd.DataFrame({"BTC-USD": _series(list(np.linspace(100, 200, 60)))})
+    f = factors.compute_asset_factors(closes, None, "BTC")
+    assert f["bv_jump_ratio"].isna().all()
+    assert f["rvs_20d"].isna().all()
+
+
+def test_asset_column_absent_skips_close_based_factors() -> None:
+    closes = pd.DataFrame({"BTC-USD": _series(list(np.linspace(100, 200, 60)))})
+    f = factors.compute_asset_factors(closes, None, "ETH")
+    # ETH-USD is absent from closes: single-asset close factors and the
+    # close-dependent externals are skipped entirely.
+    assert "vol_compression_pct" not in f
+    assert "coinbase_premium_z" not in f
+    assert "eth_btc_mom" not in f
+
+
+def test_run_board_skips_asset_not_in_closes() -> None:
+    rows = factors.run_board(assets=("XRP",), horizons=(1,))
+    assert rows == []
+
+
+def test_vrp_regime_summary_missing_vol_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "load_vol_index", lambda *a, **k: None)
+    assert factors.vrp_regime_summary() == []
+
+
+def test_vrp_regime_summary_unknown_asset_skipped() -> None:
+    assert factors.vrp_regime_summary(assets=("XRP",)) == []
+
+
+def test_vrp_regime_summary_start_end_bounds() -> None:
+    if not service.VOL_INDEX_CSV.exists():
+        pytest.skip("vol_index_daily.csv not bundled")
+    rows = factors.vrp_regime_summary(
+        assets=("BTC",), horizons=(7,), start="2024-06-01", end="2024-12-31"
+    )
+    assert rows
+    assert all(r["asset"] == "BTC" for r in rows)
+    assert all(r["n_obs"] >= 0 for r in rows)
+
+
+def test_render_compact_vrp_summary_block() -> None:
+    row = {
+        "factor": "dvol_level",
+        "asset": "BTC",
+        "h": 7,
+        "data_status": "ok",
+        "is_ic": 0.1,
+        "is_t_eff": 2.0,
+        "oos_ic": 0.1,
+        "oos_t_eff": 2.5,
+        "oos_n": 100,
+        "oos_q5_q1_bps": 3.0,
+        "full_ic": 0.1,
+        "verdict": "PASS",
+        "oos_p": 0.01,
+        "oos_q": 0.01,
+    }
+    summary = [
+        {
+            "asset": "BTC",
+            "h": 7,
+            "split": "oos_2024_plus",
+            "regime": "uptrend",
+            "n_obs": 10,
+            "mean_vol_pts": 2.0,
+            "median_vol_pts": 1.5,
+            "pos_rate": 0.7,
+        }
+    ]
+    out = factors.render_compact([row], "all", target="vrp", vrp_summary=summary)
+    assert "vrp_regime: asset | h | split" in out
+    assert "uptrend" in out
+    assert "compact_json:" in out
+    # The return-target board must not render the vrp section.
+    out_plain = factors.render_compact([row], "all")
+    assert "vrp_regime:" not in out_plain

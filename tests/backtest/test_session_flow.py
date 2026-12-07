@@ -388,3 +388,67 @@ def test_one_bar_session_placebo_isolates_session_returns(
     assert res.compact_summary is not None
     assert res.compact_summary["placebo_p"] < 0.05
     assert res.compact_summary["gates"]["G6_PLACEBO"] == "PASS"
+
+
+def test_symbol_frame_missing_timestamps_no_keyerror() -> None:
+    """A position open in one symbol survives union timestamps that only
+    exist in another symbol's frame."""
+    days = pd.date_range("2024-01-01", periods=5, freq="D")  # Mon..Fri
+    btc = _hourly_bars(days=5)
+    eth = _hourly_bars(days=5)
+    # Drop Tuesday 15:00 from BTC only: the union index still has it via ETH.
+    btc = btc[btc.index != pd.Timestamp("2024-01-02 15:00")]
+    res = _run(
+        {"BTC-USD": btc, "ETH-USD": eth},
+        _signal(days),
+    )
+    assert res.equity.notna().all()
+    assert len(res.equity) == len(eth.index)
+    entries = [t for t in res.trades if not t["closing"]]
+    assert {t["symbol"] for t in entries} == {"BTC-USD", "ETH-USD"}
+
+
+def test_entries_stop_when_cash_is_exhausted() -> None:
+    """Oversized max_weight drains cash on the first entry; later same-bar
+    longs are skipped instead of levering past the cash balance."""
+    days = pd.date_range("2024-01-01", periods=5, freq="D")
+    frame = _hourly_bars(days=5)
+    bars = {"BTC-USD": frame, "ETH-USD": frame.copy()}
+    res = _run(bars, _signal(days), max_weight=4.0)
+    day_entries = [
+        t
+        for t in res.trades
+        if not t["closing"] and t["date"] == pd.Timestamp("2024-01-02 13:00")
+    ]
+    assert len(day_entries) == 1
+
+
+def test_session_flow_universe_without_bars_returns_missing() -> None:
+    """An asset universe with no intraday bars is a missing-data result."""
+    result = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_session_flow",
+            asset_universe=["ZZZ-USD"],
+            start_date="2024-01-01",
+            end_date="2024-03-31",
+            include_series=False,
+        )
+    )
+    compact = result.compact_summary
+    assert compact is not None
+    assert compact["data_status"] == "missing"
+
+
+def test_flush_perp_universe_without_bars_returns_missing() -> None:
+    result = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="intraday_flush_perp",
+            asset_universe=["ZZZ-USD"],
+            start_date="2024-01-01",
+            end_date="2024-03-31",
+            include_series=False,
+        )
+    )
+    compact = result.compact_summary
+    assert compact is not None
+    assert compact["data_status"] == "missing"

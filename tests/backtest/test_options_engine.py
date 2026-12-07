@@ -152,3 +152,73 @@ def test_us_session_close_prices_weekday_only() -> None:
     assert out.loc[pd.Timestamp("2024-01-08")] == 999.0
     # Tuesday Jan 9 20:00 present -> its hourly value (3*24 + 24 + 20 - 1 = 115)
     assert out.loc[pd.Timestamp("2024-01-09")] == 115.0
+
+
+def test_us_session_close_prices_non_datetime_index() -> None:
+    """Object-dtype indexes of datetimes are normalized to DatetimeIndex."""
+    hours = pd.date_range("2024-01-08", "2024-01-09 23:00", freq="1h")
+    obj_index = pd.Index(list(hours.to_pydatetime()), dtype=object)
+    intraday = pd.DataFrame({"close": range(len(hours))}, index=obj_index)
+    assert not isinstance(intraday.index, pd.DatetimeIndex)
+    daily = pd.Series(999.0, index=pd.date_range("2024-01-08", "2024-01-09"))
+    out = options_engine.us_session_close_prices(intraday, daily)
+    assert (out.index.day_of_week < 5).all()
+    # Monday 20:00 UTC is hour index 20 of the frame.
+    assert out.loc[pd.Timestamp("2024-01-08")] == 20.0
+
+
+def test_us_session_close_prices_empty_marks_weekday_daily_fallback() -> None:
+    """No weekday 20:00 marks at all: weekday rows come from daily close."""
+    hours = pd.date_range("2024-01-06", "2024-01-07 23:00", freq="1h")  # Sat-Sun only
+    intraday = pd.DataFrame({"close": 1.0}, index=hours)
+    # Object-dtype daily index also exercises the normalization branch.
+    daily_idx = pd.Index(
+        list(pd.date_range("2024-01-05", "2024-01-09").to_pydatetime()), dtype=object
+    )
+    daily = pd.Series(5.0, index=daily_idx)
+    out = options_engine.us_session_close_prices(intraday, daily)
+    assert len(out) == 3  # Fri, Mon, Tue only
+    assert (out == 5.0).all()
+    assert pd.Timestamp("2024-01-06") not in out.index
+    assert pd.Timestamp("2024-01-07") not in out.index
+
+
+def test_structure_series_nan_and_empty_skip_opening() -> None:
+    spot_us, dvol, sig = _inputs()
+    days = pd.date_range("2024-01-01", "2024-03-29")
+    nan_struct = pd.Series(float("nan"), index=days, dtype=object)
+    meta = options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        sig,
+        structure_series=nan_struct,
+        start="2024-01-01",
+        end="2024-03-29",
+    )
+    assert meta.result.trades == []
+
+    empty_struct = pd.Series("", index=days, dtype=object)
+    meta_empty = options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        sig,
+        structure_series=empty_struct,
+        start="2024-01-01",
+        end="2024-03-29",
+    )
+    assert meta_empty.result.trades == []
+
+
+def test_structure_series_valid_override_opens() -> None:
+    spot_us, dvol, sig = _inputs()
+    days = pd.date_range("2024-01-01", "2024-03-29")
+    struct = pd.Series("put_credit", index=days, dtype=object)
+    meta = options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        sig,
+        structure_series=struct,
+        start="2024-01-01",
+        end="2024-03-29",
+    )
+    assert len(meta.result.trades) > 0

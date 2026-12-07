@@ -131,3 +131,67 @@ def test_unanchored_wfa_weekday_only_calendar_annualization(
     out = validation.unanchored_wfa(_params(), is_days=100, oos_days=40, step_days=40)
     assert out["n_windows"] >= 2
     assert out["stitched_oos_cagr"] == pytest.approx(0.10, abs=0.015)
+
+
+def _fake_points_result(monkeypatch: pytest.MonkeyPatch, equity: pd.Series) -> None:
+    from types import SimpleNamespace
+
+    points = [
+        SimpleNamespace(timestamp=ts.isoformat(), equity=float(eq))
+        for ts, eq in zip(equity.index, equity, strict=True)
+    ]
+    fake = SimpleNamespace(timeseries_data=points)
+    monkeypatch.setattr(validation.service, "execute_backtest", lambda params: fake)
+
+
+def test_unanchored_wfa_no_timeseries_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        validation.service,
+        "execute_backtest",
+        lambda params: SimpleNamespace(timeseries_data=None),
+    )
+    with pytest.raises(ValueError, match="no timeseries"):
+        validation.unanchored_wfa(_params())
+
+
+def test_unanchored_wfa_too_short_no_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    idx = pd.date_range("2021-01-01", periods=30, freq="D")
+    _fake_points_result(monkeypatch, pd.Series(1.0, index=idx))
+    out = validation.unanchored_wfa(_params(), is_days=100, oos_days=50, step_days=50)
+    assert out["n_windows"] == 0
+    assert out["wfe"] == 0.0
+    assert out["windows"] == []
+    assert out["stitched_oos_cagr"] == 0.0
+
+
+def test_unanchored_wfa_nonpositive_equity_cagr_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Window starting at zero equity yields a 0.0 CAGR; a segment that
+    ends non-positive after a positive start yields -1.0."""
+    idx = pd.date_range("2021-01-01", periods=40, freq="D")
+    eq = pd.Series(1.0, index=idx)
+    eq.iloc[0] = 0.0  # first IS window starts at zero
+    eq.iloc[24] = -1.0  # OOS segment of the w=10 window ends negative
+    _fake_points_result(monkeypatch, eq)
+    out = validation.unanchored_wfa(_params(), is_days=10, oos_days=5, step_days=5)
+    assert out["n_windows"] >= 3
+    first = out["windows"][0]
+    assert first["is_cagr"] == 0.0
+    assert any(w["oos_cagr"] == -1.0 for w in out["windows"])
+
+
+def test_unanchored_wfa_all_nan_equity_empty_stitch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows exist but every stitched OOS return is NaN: the stitched
+    stats fall back to zero instead of crashing."""
+    idx = pd.date_range("2021-01-01", periods=40, freq="D")
+    eq = pd.Series(float("nan"), index=idx)
+    _fake_points_result(monkeypatch, eq)
+    out = validation.unanchored_wfa(_params(), is_days=10, oos_days=5, step_days=5)
+    assert out["n_windows"] >= 1
+    assert out["stitched_oos_cagr"] == 0.0
+    assert out["stitched_oos_max_dd"] == 0.0

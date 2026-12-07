@@ -244,3 +244,20 @@ def test_end_to_end() -> None:
         "G7_DSR",
     }
     assert "combined_core" in c
+
+
+def test_flush_mr_entries_stop_when_cash_is_exhausted() -> None:
+    """Uncapped max_weight: the first maker fill drains cash and the rest
+    of the same-bar resting orders never fill."""
+
+    def triggered() -> pd.DataFrame:
+        df = _flat_4h(30, price=100.0)
+        # ATR on flat bars is 1.0; the resting buy sits at 100 - 2.5*1.0 =
+        # 97.5, filled when the low trades through 97.5*(1-5bps).
+        df.loc[df.index[20], "low"] = 96.0
+        return df
+
+    bars = {f"A{i}-USD": triggered() for i in range(4)}
+    res = engine.run_intraday_flush_mr(bars, COST, max_weight=4.0)
+    entries = [t for t in res.trades if t["side"] == "BUY"]
+    assert len(entries) == 1

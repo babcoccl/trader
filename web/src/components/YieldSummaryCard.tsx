@@ -212,8 +212,9 @@ function alertCount(briefing: YieldJson | undefined): number {
   return Array.isArray(briefing?.alerts) ? briefing.alerts.length : 0;
 }
 
-function readiness(briefing: YieldJson | undefined): { done: number; required: number } {
+function readiness(briefing: YieldJson | undefined): { done: number; required: number } | null {
   const row = objectAt(briefing, ["readiness", "trial", "phase_2d"]);
+  if (!row) return null;
   return {
     done: numberAt(row, ["days_completed", "day", "days_done"]),
     required: numberAt(row, ["days_required", "target_days", "required_days"], 14),
@@ -221,13 +222,21 @@ function readiness(briefing: YieldJson | undefined): { done: number; required: n
 }
 
 function freshness(summary: YieldSummaryOut, briefing: YieldJson | undefined): boolean {
-  if (typeof briefing?.fresh === "boolean") return briefing.fresh;
+  if (!briefing) return false;
+  if (typeof briefing.fresh === "boolean") return briefing.fresh;
   const health = objectAt(summary, ["health"]);
   if (typeof health?.stale === "boolean") return !health.stale;
   return true;
 }
 
 function CrashBrakeChip({ asset, row }: { asset: "ETH" | "SOL"; row: YieldJson | undefined }) {
+  if (!row) {
+    return (
+      <span className="chip" data-testid={`${asset.toLowerCase()}-radar-chip`}>
+        {asset} <strong>—</strong>
+      </span>
+    );
+  }
   const distance = numberAt(row, ["pct_from_sma", "distance_pct", "vs_sma_pct"]);
   const status = stringAt(row, ["status"], Math.abs(pctValue(distance)) <= 2 ? "near" : "clear").toLowerCase();
   const warn = status.includes("near") || status.includes("brake");
@@ -240,6 +249,13 @@ function CrashBrakeChip({ asset, row }: { asset: "ETH" | "SOL"; row: YieldJson |
 }
 
 function TvlChip({ row }: { row: YieldJson | undefined }) {
+  if (!row) {
+    return (
+      <span className="chip" data-testid="tvl-radar-chip">
+        TVL <strong>—</strong>
+      </span>
+    );
+  }
   const vsPeak = numberAt(row, ["vs_peak_pct", "drawdown_pct", "vs_peak"]);
   const trigger = numberAt(row, ["trigger_pct", "brake_trigger_pct"], -0.25);
   const ok = pctValue(vsPeak) >= pctValue(trigger);
@@ -294,7 +310,7 @@ export function YieldSummaryCard({
           <span className="card__title">Yield Harvester · DeFi Paper Trial</span>
           <span className="pill pill--defi">DEFI · PAPER</span>
           <span className={`pill ${fresh ? "pill--gain" : "pill--warn"}`}>{fresh ? "FRESH" : "STALE"}</span>
-          <span className="pill">DAY {trial.done} / {trial.required}</span>
+          <span className="pill">DAY {trial?.done ?? "—"} / {trial?.required ?? 14}</span>
           {alerts > 0 ? <span className="pill pill--warn">{alerts} ALERT{alerts === 1 ? "" : "S"}</span> : null}
         </div>
         <div className="yield-summary-card__chips">

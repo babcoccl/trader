@@ -498,6 +498,21 @@ describe("Overview command center", () => {
     expect(navigate).toHaveBeenLastCalledWith("Yield");
   });
 
+  it("shows unknown yield radar state before the first briefing", async () => {
+    mockBase();
+    yieldSummaryMock.mockResolvedValue({ configured: true, reachable: true, error: null });
+    renderOverview();
+
+    expect(await screen.findByLabelText("Yield Harvester summary")).toBeInTheDocument();
+    expect(screen.getByText("STALE")).toBeInTheDocument();
+    expect(screen.getByText("DAY — / 14")).toBeInTheDocument();
+    expect(screen.getByTestId("eth-radar-chip")).toHaveTextContent("—");
+    expect(screen.getByTestId("sol-radar-chip")).toHaveTextContent("—");
+    expect(screen.getByTestId("tvl-radar-chip")).toHaveTextContent("—");
+    expect(screen.queryByText("FRESH")).not.toBeInTheDocument();
+    expect(screen.queryByText("OK")).not.toBeInTheDocument();
+  });
+
   it("renders the compact offline state without breaking Command", async () => {
     mockBase();
     yieldSummaryMock.mockResolvedValue({

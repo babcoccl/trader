@@ -116,6 +116,7 @@ export function App() {
   }
 
   const pendingPlans = session.data?.pending_plans ?? 0;
+  const navigateFromCommand = (nextTab: "Strategies" | "Yield") => setTab(nextTab);
   const yieldData = yieldSummary.data;
   const yieldBriefing = yieldData?.briefing;
   const yieldAlerts = Array.isArray(yieldBriefing?.alerts) ? yieldBriefing.alerts.length : 0;
@@ -151,7 +152,7 @@ export function App() {
       </div>
       <main className="workspace">
         {tab === "Command" ? (
-          <Overview onNavigate={setTab} />
+          <Overview onNavigate={navigateFromCommand} />
         ) : tab === "Strategies" ? (
           <Strategies />
         ) : tab === "Yield" ? (

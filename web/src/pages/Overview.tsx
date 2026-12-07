@@ -20,6 +20,7 @@ import type {
 } from "../api/client";
 import { api } from "../api/client";
 import { SubsidyStrip } from "../components/SubsidyStrip";
+import { YieldSummaryCard } from "../components/YieldSummaryCard";
 import { ChartTooltip } from "../components/primitives/ChartTooltip";
 import { KpiCard } from "../components/primitives/KpiCard";
 import { LimitGauge } from "../components/primitives/LimitGauge";
@@ -368,7 +369,7 @@ function StrategyCard({
   onNavigate,
 }: {
   strategy: StrategyOut;
-  onNavigate?: (tab: "Strategies") => void;
+  onNavigate?: (tab: "Strategies" | "Yield") => void;
 }) {
   const isSpot = strategy.sleeve_type === "spot";
   const accent = isSpot ? "var(--accent-spot)" : "var(--accent-options)";
@@ -553,7 +554,7 @@ function StrategyGroup({
   );
 }
 
-export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => void }) {
+export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies" | "Yield") => void }) {
   const [chartMode, setChartMode] = useState<ChartMode>("combined");
   const [chartWindow, setChartWindow] = useState<ChartWindow>(90);
   const [activeOpen, setActiveOpen] = useState(true);
@@ -565,6 +566,16 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
     queryFn: () => api.decisions({ limit: 6 }),
   });
   const subsidy = useQuery({ queryKey: ["subsidy"], queryFn: api.subsidy, refetchInterval: 15_000 });
+  const yieldSummary = useQuery({
+    queryKey: ["yield-summary"],
+    queryFn: () =>
+      typeof api.yieldSummary === "function"
+        ? api.yieldSummary()
+        : Promise.resolve({ configured: false, reachable: false }),
+    refetchInterval: 60_000,
+    retry: false,
+    enabled: typeof api.yieldSummary === "function",
+  });
 
   const rows = useMemo(() => {
     const strategiesData = strategiesQuery.data;
@@ -990,6 +1001,8 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies") => v
           )}
         </section>
       </div>
+
+      <YieldSummaryCard summary={yieldSummary.data} onNavigate={onNavigate} />
     </>
   );
 }

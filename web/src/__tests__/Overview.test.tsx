@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StrategiesOut, StrategyPositionOut, SubsidyOut } from "../api/client";
+import type { StrategiesOut, StrategyPositionOut, SubsidyOut, YieldSummaryOut } from "../api/client";
 import { Overview } from "../pages/Overview";
 import { makeDecision, makeStatus } from "./fixtures";
 
@@ -12,6 +12,7 @@ vi.mock("../api/client", () => ({
     decisions: vi.fn(),
     strategies: vi.fn(),
     subsidy: vi.fn(),
+    yieldSummary: vi.fn(),
   },
 }));
 
@@ -20,6 +21,7 @@ const statusMock = vi.mocked(api.status);
 const decisionsMock = vi.mocked(api.decisions);
 const strategiesMock = vi.mocked(api.strategies);
 const subsidyMock = vi.mocked(api.subsidy);
+const yieldSummaryMock = vi.mocked(api.yieldSummary);
 
 function spotPosition(overrides: Partial<StrategyPositionOut> = {}): StrategyPositionOut {
   return {
@@ -271,8 +273,48 @@ function makeSubsidy(): SubsidyOut {
   };
 }
 
+function makeYieldSummary(): YieldSummaryOut {
+  const row = (
+    portfolio: string,
+    value: number,
+    extraVsHodl: number | null,
+    maxDrawdown: number,
+  ) => ({
+    portfolio,
+    value_usd: value.toFixed(2),
+    total_pnl_usd: (value - 5000).toFixed(2),
+    total_return_pct: (value - 5000) / 5000,
+    extra_vs_hodl_usd: extraVsHodl,
+    max_drawdown_pct: maxDrawdown,
+  });
+  return {
+    configured: true,
+    reachable: true,
+    error: null,
+    health: { status: "ok", stale: false },
+    briefing: {
+      fresh: true,
+      alerts: ["SOL is near its crash-brake trigger."],
+      readiness: { days_completed: 11, days_required: 14 },
+      crash_brake: {
+        eth: { pct_from_sma: 0.046, status: "clear" },
+        sol: { pct_from_sma: 0.014, status: "near" },
+      },
+      defi_tvl: { vs_peak_pct: -0.118, trigger_pct: -0.25 },
+      scorecard: [
+        row("mode_a_5k", 5124.8, 41.2, -0.018),
+        row("mode_b_trend_5k", 5098.1, 14.5, -0.014),
+        row("mode_b_trend_and_tvl_5k", 5091.4, 7.8, -0.014),
+        row("spot_hodl_5k", 5083.6, null, -0.021),
+        row("usdc_only_5k", 5016.2, -67.4, 0),
+      ],
+    },
+  };
+}
+
 function mockBase(flatOptions = false) {
   statusMock.mockResolvedValue(makeStatus({ drawdown: 0.014, halt_at: 0.35 }));
+  yieldSummaryMock.mockResolvedValue({ configured: false, reachable: false });
   strategiesMock.mockResolvedValue(makeStrategiesOut(flatOptions));
   decisionsMock.mockResolvedValue(
     Array.from({ length: 6 }, (_, index) =>
@@ -286,7 +328,7 @@ function mockBase(flatOptions = false) {
   subsidyMock.mockResolvedValue(makeSubsidy());
 }
 
-function renderOverview(onNavigate?: (tab: "Strategies") => void) {
+function renderOverview(onNavigate?: (tab: "Strategies" | "Yield") => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -420,6 +462,56 @@ describe("Overview command center", () => {
     renderOverview();
     expect(await screen.findByText("OPTIONS FLAT")).toBeInTheDocument();
     expect(screen.getByText(/Options flat: DVOL percentile below entry gate/)).toBeInTheDocument();
+  });
+
+  it("hides the Yield Harvester strip when yield is not configured", async () => {
+    mockBase();
+    renderOverview();
+
+    expect(await screen.findByText("80/20 Portfolio Equity")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Yield Harvester summary")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Yield Harvester offline")).not.toBeInTheDocument();
+  });
+
+  it("renders all five yield portfolios and navigates to Yield", async () => {
+    mockBase();
+    yieldSummaryMock.mockResolvedValue(makeYieldSummary());
+    const user = userEvent.setup();
+    const navigate = vi.fn();
+    renderOverview(navigate);
+
+    expect(await screen.findByLabelText("Yield Harvester summary")).toBeInTheDocument();
+    for (const name of ["Mode A", "Mode B Trend", "Mode B Trend+TVL", "Spot HODL", "USDC Only"]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    expect(screen.getByTestId("eth-radar-chip")).toHaveTextContent("ETH");
+    expect(screen.getByTestId("sol-radar-chip")).toHaveTextContent("SOL");
+    expect(screen.getByTestId("tvl-radar-chip")).toHaveTextContent("TVL");
+    expect(screen.getByText("DAY 11 / 14")).toBeInTheDocument();
+    expect(screen.getByText("1 ALERT")).toBeInTheDocument();
+    expect(screen.getByText("Baseline ($0.00)")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Open Yield →" }));
+    expect(navigate).toHaveBeenCalledWith("Yield");
+    await user.click(screen.getByRole("button", { name: /USDC Only/ }));
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenLastCalledWith("Yield");
+  });
+
+  it("renders the compact offline state without breaking Command", async () => {
+    mockBase();
+    yieldSummaryMock.mockResolvedValue({
+      configured: true,
+      reachable: false,
+      error: "upstream timeout after 3.0s",
+    });
+    renderOverview();
+
+    expect(await screen.findByText("80/20 Portfolio Equity")).toBeInTheDocument();
+    expect(screen.getByLabelText("Yield Harvester offline")).toBeInTheDocument();
+    expect(screen.getByText("OFFLINE")).toBeInTheDocument();
+    expect(screen.getByText("upstream timeout after 3.0s")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Yield →" })).toBeInTheDocument();
   });
 
   it("keeps SubsidyStrip collapsed by default and expands subsidy details on click", async () => {

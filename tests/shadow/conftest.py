@@ -167,8 +167,3 @@ def add_daily_decision(
     )
     session.add(row)
     return row
-
-
-def dip_closes(n: int = 20, base: float = 100.0, last: float = 80.0) -> list[float]:
-    """Closes whose last 20-day z-score is under -2."""
-    return [base] * (n - 1) + [last]

@@ -163,3 +163,27 @@ def test_generate_macro_events_csv(tmp_path: Path) -> None:
         ("2025-09-10", "CPI"),
     ):
         assert absent not in pairs
+
+
+def test_present_macro_events_csv_applies_veto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the events CSV present the veto path runs and the backtest
+    completes with data_status ok."""
+    out = tmp_path / "macro_events.csv"
+    with out.open("w") as f:
+        f.write("date,event_type\n2024-03-20,FOMC\n")
+    monkeypatch.setattr(service, "MACRO_EVENTS_CSV", out)
+    result = service.execute_backtest(
+        BacktestParams(
+            strategy_sleeve="vol_vrp_regime_options",
+            asset_universe=["BTC-USD"],
+            start_date="2024-01-01",
+            end_date="2024-06-30",
+            params={"macro_veto_pre_days": 1, "macro_veto_post_days": 0},
+            include_series=False,
+        )
+    )
+    compact = result.compact_summary
+    assert compact is not None
+    assert compact["data_status"] == "ok"

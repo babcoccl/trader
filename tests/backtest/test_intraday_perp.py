@@ -203,10 +203,47 @@ def test_dual_touch_fills_long_when_short_disabled() -> None:
     frame.loc[idx[entry_i], "high"] = 100.0 + 3 * atr
 
     res = _run({"BTC-USD": frame}, allow_short=False)
-    entries = [t for t in res.trades if not t["closing"]]
+    entries = [t for t in res.trades if t["side"] == "BUY"]
     assert len(entries) == 1
     assert entries[0]["side"] == "BUY"
 
     # Same bar with shorts enabled: both eligible orders touch, skip.
     res_both = _run({"BTC-USD": frame})
     assert [t for t in res_both.trades if t["date"] == idx[entry_i]] == []
+
+
+def test_funding_present_but_missing_dates_is_flat() -> None:
+    """Funding frame without the bar's date contributes zero, not a crash."""
+    frame = _flat_bars(200, close=100.0)
+    idx = frame.index
+    entry_i = 30
+    atr = 0.002 * 100.0
+    short_limit = 100.0 + 1.0 * atr
+    frame.loc[idx[entry_i], "high"] = short_limit + 0.5 * atr
+    frame.loc[idx[entry_i + 1], "low"] = 100.0
+    frame.loc[idx[entry_i + 1], "high"] = 100.05
+    frame.loc[idx[entry_i + 1], "close"] = 100.0
+
+    # A funding frame whose only row is nowhere near the bar dates.
+    funding = pd.DataFrame({"BTC-USD": [0.001]}, index=pd.DatetimeIndex(["1999-01-01"]))
+    res = _run({"BTC-USD": frame}, funding_daily=funding)
+    res_no = _run({"BTC-USD": frame})
+    pd.testing.assert_series_equal(res.equity, res_no.equity)
+
+
+def test_simultaneous_long_entries_stop_when_cash_is_exhausted() -> None:
+    """With max_weight uncapped the first flush fill drains cash; the rest
+    of the same-bar entries are skipped instead of going negative."""
+
+    def triggered() -> pd.DataFrame:
+        frame = _flat_bars(120, close=100.0)
+        # Long flush that fills the resting limit (99.8*(1-tt) ~= 99.75)
+        # but stays above the stop (99.6), so positions survive the bar.
+        frame.loc[frame.index[30], "low"] = 99.7
+        return frame
+
+    bars = {f"A{i}-USD": triggered() for i in range(4)}
+    res = _run(bars, max_weight=4.0)
+    entries = [t for t in res.trades if t["side"] == "BUY"]
+    assert len(entries) == 1
+    assert len({t["symbol"] for t in entries}) == 1

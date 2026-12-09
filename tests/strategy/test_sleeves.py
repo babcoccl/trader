@@ -284,3 +284,25 @@ def test_regime_composite_btc_anchor_not_column_order() -> None:
         closes[["ETH-USD", "BTC-USD"]], funding=funding
     )
     pd.testing.assert_frame_equal(w1, w2[closes.columns])
+
+
+def test_get_unknown_sleeve_raises_keyerror() -> None:
+    with pytest.raises(KeyError):
+        sleeves.get("no_such_sleeve")
+
+
+def test_funding_downtrend_skips_symbols_missing_funding_rates() -> None:
+    """A close column with no funding series contributes zero weight."""
+    idx = pd.date_range("2024-01-01", periods=300, freq="D")
+    base = pd.Series(100.0, index=idx)
+    closes = pd.DataFrame({"BTC-USD": base, "ETH-USD": base})
+    funding = pd.DataFrame({"BTC-USD": -0.001}, index=idx)  # no ETH column
+    w = sleeves.funding_downtrend_weights(closes, funding)
+    assert (w["ETH-USD"] == 0.0).all()
+
+
+def test_regime_composite_mixed_mode_trend_carries_trend_weights() -> None:
+    closes = _fixture_closes()
+    w = sleeves.regime_composite_weights(closes, mixed_mode="trend")
+    assert w.notna().all().all()
+    assert (w.sum(axis=1) <= 1.0 + 1e-9).all()

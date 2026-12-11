@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 
-export const STALE_HEARTBEAT_MS = 5 * 60 * 1000;
+const STALE_HEARTBEAT_MS = 5 * 60 * 1000;
 
 function heartbeatAge(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));

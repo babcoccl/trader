@@ -220,7 +220,7 @@ function series(start: number, drift: number, days = 30) {
   });
 }
 
-export function makeSpotPosition(
+function makeSpotPosition(
   overrides: Partial<StrategyPositionOut> = {},
 ): StrategyPositionOut {
   return {
@@ -289,7 +289,7 @@ function incubation() {
   };
 }
 
-export function makeSpotStrategy(overrides: Partial<StrategyOut> = {}): StrategyOut {
+function makeSpotStrategy(overrides: Partial<StrategyOut> = {}): StrategyOut {
   return {
     id: "regime_composite",
     title: "Regime Composite Spot",

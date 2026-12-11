@@ -3,7 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { StrategiesOut } from "../api/client";
-import { StatusStrip } from "../components/StatusStrip";
+import { TopBar } from "../components/TopBar";
 import { makeRulesOut, makeStatus } from "./fixtures";
 
 vi.mock("../api/client", () => ({
@@ -50,7 +50,7 @@ function renderStrip() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <StatusStrip />
+      <TopBar />
     </QueryClientProvider>,
   );
 }

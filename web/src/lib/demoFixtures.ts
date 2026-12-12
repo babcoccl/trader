@@ -631,13 +631,6 @@ function fixtureData(): Record<string, unknown> {
       { time: iso(12 * 3600_000), kind: "decision", ref_id: 88, text: "BTC-USD uptrend (8/9). Inside 20% rebalance band; hold 42%.", details: {} },
       { time: iso(26 * 3600_000), kind: "fill", ref_id: 77, text: "IBIT put_credit marked at $0.16 debit; 68% to 50% TP.", details: {} },
     ],
-    "/api/reports/equity": makeSeries(9800, 612).map((p, i) => ({
-      time: `${p.day}T00:05:00Z`,
-      account: p.equity_usd,
-      cash: (4100 - i * 8).toFixed(2),
-      btc: (9600 + i * 24).toFixed(2),
-      btc_eth: (9850 + i * 19).toFixed(2),
-    })),
     "/api/reports/summary": {
       from_at: day(30 * 24 * 3600_000),
       to_at: day(0),

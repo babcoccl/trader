@@ -12,6 +12,7 @@ vi.mock("../api/client", () => ({
     rules: vi.fn(),
     strategies: vi.fn(),
     login: vi.fn(),
+    yieldSummary: vi.fn(),
   },
   ApiError: class ApiError extends Error {
     constructor(
@@ -35,6 +36,7 @@ const { api } = await import("../api/client");
 const statusMock = vi.mocked(api.status);
 const rulesMock = vi.mocked(api.rules);
 const strategiesMock = vi.mocked(api.strategies);
+const yieldSummaryMock = vi.mocked(api.yieldSummary);
 
 const strategiesFixture = {
   portfolio: {},
@@ -76,6 +78,7 @@ function latestEventSource() {
 beforeEach(() => {
   const rules = makeRulesOut();
   statusMock.mockResolvedValue(makeStatus());
+  yieldSummaryMock.mockResolvedValue({ configured: false, reachable: false });
   rulesMock.mockResolvedValue({
     ...rules,
     assets: rules.assets.map((asset) => ({

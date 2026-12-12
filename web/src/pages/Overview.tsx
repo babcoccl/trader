@@ -568,13 +568,9 @@ export function Overview({ onNavigate }: { onNavigate?: (tab: "Strategies" | "Yi
   const subsidy = useQuery({ queryKey: ["subsidy"], queryFn: api.subsidy, refetchInterval: 15_000 });
   const yieldSummary = useQuery({
     queryKey: ["yield-summary"],
-    queryFn: () =>
-      typeof api.yieldSummary === "function"
-        ? api.yieldSummary()
-        : Promise.resolve({ configured: false, reachable: false }),
+    queryFn: api.yieldSummary,
     refetchInterval: 60_000,
     retry: false,
-    enabled: typeof api.yieldSummary === "function",
   });
 
   const rows = useMemo(() => {

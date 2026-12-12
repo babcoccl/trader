@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError, api, type YieldSummaryOut } from "./api/client";
+import { ApiError, api } from "./api/client";
 import { TopBar } from "./components/TopBar";
 import { Approvals } from "./pages/Approvals";
 import { Backtest } from "./pages/Backtest";
@@ -99,13 +99,10 @@ export function App() {
   });
   const yieldSummary = useQuery({
     queryKey: ["yield-summary"],
-    queryFn: () =>
-      typeof api.yieldSummary === "function"
-        ? api.yieldSummary()
-        : Promise.resolve<YieldSummaryOut>({ configured: false, reachable: false }),
+    queryFn: api.yieldSummary,
     refetchInterval: 60_000,
     retry: false,
-    enabled: session.isSuccess && typeof api.yieldSummary === "function",
+    enabled: session.isSuccess,
   });
 
   if (session.isLoading) return <p className="boot-message">Loading…</p>;

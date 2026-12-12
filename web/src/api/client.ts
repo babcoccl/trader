@@ -122,14 +122,6 @@ export interface FundingOut {
   t_bill_rate: number;
 }
 
-export interface EquityPoint {
-  time: string;
-  account: string;
-  cash: string | null;
-  btc: string | null;
-  btc_eth: string | null;
-}
-
 export interface SummaryOut {
   from_at: string | null;
   to_at: string | null;
@@ -609,7 +601,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ password }),
     }),
-  logout: () => request<{ status: string }>("/api/logout", { method: "POST" }),
   status: () => request<StatusOut>("/api/status"),
   yieldSummary: () => request<YieldSummaryOut>("/api/yield/summary"),
   yieldNav: (window?: "30D" | "90D" | "ALL") =>
@@ -657,13 +648,6 @@ export const api = {
     }
     const qs = q.toString();
     return request<ActivityItem[]>(`/api/activity${qs ? `?${qs}` : ""}`);
-  },
-  equityReport: (params?: { from?: string; to?: string }) => {
-    const q = new URLSearchParams();
-    if (params?.from) q.set("from", params.from);
-    if (params?.to) q.set("to", params.to);
-    const qs = q.toString();
-    return request<EquityPoint[]>(`/api/reports/equity${qs ? `?${qs}` : ""}`);
   },
   summary: () => request<SummaryOut>("/api/reports/summary"),
   weeklyReports: (limit?: number) =>

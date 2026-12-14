@@ -180,3 +180,10 @@ def test_strike_for_delta_unreachable_raises() -> None:
     # 5y expiry at 300% dvol: even K = 20x spot keeps call delta far above 0.02
     with pytest.raises(ValueError):
         strike_for_delta(100.0, 5.0, 3.00, 0.02, "call")
+
+
+def test_bs_delta_rejects_nonpositive_inputs() -> None:
+    with pytest.raises(ValueError, match="spot and strike"):
+        bs_delta(0.0, 100.0, 0.25, 0.5, "call")
+    with pytest.raises(ValueError, match="spot and strike"):
+        bs_delta(100.0, -1.0, 0.25, 0.5, "put")

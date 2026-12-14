@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from trader.backtest import options_engine
+from trader.backtest.costs import OptionsCostModel
 
 
 def _inputs(
@@ -222,3 +223,62 @@ def test_structure_series_valid_override_opens() -> None:
         end="2024-03-29",
     )
     assert len(meta.result.trades) > 0
+
+
+def test_us_session_close_prices_empty_marks_datetime_daily_fallback() -> None:
+    hours = pd.date_range("2024-01-06", "2024-01-07 23:00", freq="1h")
+    intraday = pd.DataFrame({"close": 1.0}, index=hours)
+    daily = pd.Series(5.0, index=pd.date_range("2024-01-05", "2024-01-09"))
+
+    out = options_engine.us_session_close_prices(intraday, daily)
+
+    assert len(out) == 3
+    assert (out == 5.0).all()
+
+
+def test_call_credit_structure_opens_cycles() -> None:
+    spot_us, dvol, sig = _inputs()
+
+    meta = options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        sig,
+        structure="call_credit",
+        start="2024-01-01",
+        end="2024-03-29",
+    )
+
+    assert len(meta.result.trades) > 0
+
+
+def test_unknown_structure_series_value_falls_back_to_scalar() -> None:
+    spot_us, dvol, sig = _inputs()
+    days = pd.date_range("2024-01-01", "2024-03-29")
+    struct = pd.Series("unknown", index=days, dtype=object)
+
+    meta = options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        sig,
+        structure_series=struct,
+        start="2024-01-01",
+        end="2024-03-29",
+    )
+
+    assert len(meta.result.trades) > 0
+
+
+def test_high_entry_costs_make_cycles_ineligible() -> None:
+    spot_us, dvol, sig = _inputs()
+
+    meta = options_engine.run_defined_risk_options(
+        spot_us,
+        dvol,
+        sig,
+        cost=OptionsCostModel(spread_multiplier=1000.0),
+        start="2024-01-01",
+        end="2024-03-29",
+    )
+
+    assert meta.result.trades == []
+    assert meta.result.equity.iloc[-1] == pytest.approx(1.0)

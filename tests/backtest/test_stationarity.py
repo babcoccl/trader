@@ -100,3 +100,21 @@ def test_hourly_datetime_index_half_life_converts_to_days() -> None:
     assert 2.0 <= screen["half_life"] <= 60.0
     assert screen["half_life_bars"] > 60.0
     assert screen["verdict"] == "PASS"
+
+
+def test_hurst_short_and_zero_variance_fallbacks() -> None:
+    assert hurst_exponent(np.arange(10), max_lag=20) == pytest.approx(0.5)
+    assert hurst_exponent(np.full(100, 1.0), max_lag=20) == pytest.approx(0.5)
+
+
+def test_ou_half_life_needs_three_points() -> None:
+    assert ou_half_life(np.array([1.0, 1.1])) == float("inf")
+
+
+def test_stationarity_nonpositive_bar_spacing_defaults_to_daily() -> None:
+    y = _ar1_series(n=160, phi=0.5)
+    index = pd.DatetimeIndex([pd.Timestamp("2024-01-01")] * len(y))
+    screen = stationarity_screen(pd.Series(y, index=index), name="duplicate_stamps")
+
+    assert screen["bar_days"] == pytest.approx(1.0)
+    assert screen["half_life"] == pytest.approx(screen["half_life_bars"])

@@ -182,3 +182,12 @@ class TestBenjaminiHochberg:
 
     def test_all_none(self) -> None:
         assert benjamini_hochberg_fdr([None, None]) == [None, None]
+
+
+def test_tail_risk_clamps_nonfinite_extreme_values() -> None:
+    with np.errstate(over="ignore"):
+        overflowing = tail_risk_metrics([1e308] * 4, 252)
+        upside = tail_risk_metrics([1e308, -1e-14], 252)
+
+    assert overflowing["cvar_99"] == 0.0
+    assert upside["sortino"] == 0.0

@@ -583,3 +583,60 @@ def test_real_chain_debit_sizing_uses_debit_plus_commission_as_max_loss() -> Non
     debit = 2.2 - 1.0
     max_loss = debit + 2 * 0.65 / 100.0
     assert entry["size"] == pytest.approx(0.02 / max_loss)
+
+
+def _chain_run_inputs() -> tuple[pd.DataFrame, pd.Series, pd.DatetimeIndex]:
+    dates = pd.bdate_range("2024-01-01", periods=30)
+    spot = pd.Series(100.0, index=dates)
+    chain = _synthetic_chain(spot)
+    daily = pd.date_range("2023-12-28", dates[-1], freq="D")
+    sig = pd.Series(True, index=daily, dtype=bool)
+    return chain, sig, daily
+
+
+def test_real_chain_empty_structure_series_never_opens() -> None:
+    chain, sig, daily = _chain_run_inputs()
+    struct = pd.Series("", index=daily, dtype=object)
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain, sig, structure_series=struct, commission_per_contract=0.0
+    )
+
+    assert diag["cycles_opened"] == 0.0
+    assert meta.result.trades == []
+
+
+def test_real_chain_unknown_structure_series_falls_back_to_scalar() -> None:
+    chain, sig, daily = _chain_run_inputs()
+    struct = pd.Series("unknown", index=daily, dtype=object)
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain, sig, structure_series=struct, commission_per_contract=0.0
+    )
+
+    assert diag["cycles_opened"] > 0.0
+    assert meta.result.trades
+
+
+def test_real_chain_call_credit_uses_call_spread_width() -> None:
+    chain, sig, _ = _chain_run_inputs()
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain, sig, structure="call_credit", commission_per_contract=0.0
+    )
+
+    assert diag["cycles_opened"] > 0.0
+    assert meta.result.trades
+
+
+def test_real_chain_zero_mid_quotes_are_ineligible() -> None:
+    chain, sig, _ = _chain_run_inputs()
+    chain["bid"] = 0.0
+    chain["ask"] = 0.0
+
+    meta, diag = options_chain.run_real_chain_options(
+        chain, sig, commission_per_contract=0.0
+    )
+
+    assert diag["cycles_opened"] == 0.0
+    assert meta.result.trades == []

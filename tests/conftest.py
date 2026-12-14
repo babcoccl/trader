@@ -10,6 +10,15 @@ import re
 import pytest
 from sqlalchemy.engine import make_url
 
+from trader.core.config import get_settings
+
+
+@pytest.fixture(autouse=True)
+def _settings_cache_isolation():
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
 
 def check_test_database_url(url: str | None) -> None:
     if not url:

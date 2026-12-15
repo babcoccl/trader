@@ -21,6 +21,7 @@ from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session
 
 from trader.core.clock import FrozenClock
+from trader.core.config import get_settings
 from trader.data import candles as candles_mod
 from trader.data.sources.base import SYMBOLS, Candle
 from trader.engine.__main__ import Engine
@@ -218,12 +219,18 @@ def _pick_day(df: pd.DataFrame) -> datetime:
 
 
 @pytest.fixture()
-def market(session: Session) -> datetime:
+def market(session: Session, monkeypatch: pytest.MonkeyPatch) -> datetime:
     """Spec block 1: daily candles from the fixture through ``day`` - 1,
     and 5m candles for the last two hours before ``day`` 00:00, newest open
     23:55, flat at the last daily close, all ``source="bitstamp"``.
 
-    Returns the chosen ``day`` (00:00 UTC)."""
+    Returns the chosen ``day`` (00:00 UTC).
+
+    The fixture selectors below use the trend strategy, so pin it instead
+    of depending on ambient process state leaking between test modules.
+    """
+    monkeypatch.setenv("TRADER_STRATEGY", "trend")
+    get_settings.cache_clear()
     df = pd.read_csv(FIXTURE, parse_dates=["date"])
     day = _pick_day(df)
     history = df[df["date"] < pd.Timestamp(day).tz_localize(None)]

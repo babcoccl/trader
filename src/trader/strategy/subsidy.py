@@ -471,7 +471,6 @@ class PingPongAllocation:
     btc_qty: Decimal
     btc_usd: Decimal
     reserved_usd: Decimal
-    total_budget_usd: Decimal
 
 
 def ping_pong_allocation(
@@ -486,9 +485,7 @@ def ping_pong_allocation(
     if not overrides.subsidy_enabled or get_settings().venue != "coinbase":
         # The sleeve only exists on Coinbase; on any other venue nothing is
         # isolated and no directional cash is reserved.
-        return PingPongAllocation(
-            Decimal("0"), Decimal("0"), Decimal("0"), Decimal("0")
-        )
+        return PingPongAllocation(Decimal("0"), Decimal("0"), Decimal("0"))
     btc_qty = _ping_pong_inventory(session, mode)
     btc_usd = _q(btc_qty * btc_price)
     total_budget = _q(
@@ -498,4 +495,4 @@ def ping_pong_allocation(
         max(Decimal("0"), total_budget - btc_usd),
         max(Decimal("0"), accounting.cash(session, mode)),
     )
-    return PingPongAllocation(btc_qty, btc_usd, reserved, total_budget)
+    return PingPongAllocation(btc_qty, btc_usd, reserved)

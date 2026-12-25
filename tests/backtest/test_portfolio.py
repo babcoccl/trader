@@ -182,3 +182,37 @@ def test_series_metrics_day_one_loss_counts_toward_max_dd() -> None:
     r_port = pd.Series([-0.10, 0.02, 0.02], index=idx)
     out = _series_metrics(r_port)
     assert out["max_dd"] == pytest.approx(-0.10, abs=1e-6)
+
+
+def test_infer_periods_per_year_degenerate_inputs_use_daily_default() -> None:
+    from trader.backtest.portfolio import PERIODS_PER_YEAR, _infer_periods_per_year
+
+    assert _infer_periods_per_year(0, 10) == pytest.approx(PERIODS_PER_YEAR)
+    assert _infer_periods_per_year(10, 0) == pytest.approx(PERIODS_PER_YEAR)
+
+
+def test_rebalanced_portfolio_requires_weight_for_every_sleeve() -> None:
+    from trader.backtest.portfolio import rebalanced_portfolio_returns
+
+    idx = pd.date_range("2024-01-01", periods=2, freq="D")
+    returns = pd.DataFrame({"a": [0.01, 0.01], "b": [0.0, 0.0]}, index=idx)
+    with pytest.raises(ValueError, match="missing weights"):
+        rebalanced_portfolio_returns(returns, {"a": 1.0})
+
+
+def test_rebalanced_weekly_boundary_resets_to_target_weights() -> None:
+    from trader.backtest.portfolio import rebalanced_portfolio_returns
+
+    idx = pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-08"])
+    returns = pd.DataFrame({"a": [0.1, 0.1, 0.1], "b": [0.0, 0.0, 0.0]}, index=idx)
+
+    out = rebalanced_portfolio_returns(
+        returns, {"a": 0.5, "b": 0.5}, rebalance_freq="weekly"
+    )
+
+    assert out.iloc[-1] == pytest.approx(0.05)
+
+
+def test_evaluate_portfolio_requires_at_least_one_sleeve() -> None:
+    with pytest.raises(ValueError, match="at least one sleeve"):
+        evaluate_portfolio({})

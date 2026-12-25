@@ -50,6 +50,15 @@ def test_bipower_jump_ratio_omits_short_days() -> None:
     assert len(raw) == 4
 
 
+def test_bipower_jump_ratio_empty_after_return_filter() -> None:
+    bars = pd.DataFrame(
+        {"close": [100.0]},
+        index=pd.date_range("2024-01-01", periods=1, freq="h", tz="UTC"),
+    )
+
+    assert daily_bipower_jump_ratio(bars, window=1).empty
+
+
 def test_range_vol_spike_detects_spike_day() -> None:
     n_quiet = 25
     idx = pd.date_range("2024-01-01", periods=n_quiet + 1, freq="D")
@@ -122,6 +131,33 @@ def test_ibit_surface_metrics_no_front_expiry_slope_is_nan() -> None:
     out = ibit_surface_metrics(pd.DataFrame(rows))
     row = out.loc[pd.Timestamp(date)]
     assert row["ibit_rr25"] == pytest.approx(0.15)
+    assert np.isnan(row["ibit_iv_slope"])
+
+
+def test_ibit_surface_metrics_without_near_atm_quotes_has_nan_slope() -> None:
+    date = "2024-06-03"
+    rows = [
+        _chain_row(date, 7, "put", -0.25, 0.70),
+        _chain_row(date, 7, "call", 0.25, 0.55),
+        _chain_row(date, 30, "put", -0.25, 0.60),
+        _chain_row(date, 30, "call", 0.25, 0.50),
+    ]
+
+    row = ibit_surface_metrics(pd.DataFrame(rows)).loc[pd.Timestamp(date)]
+
+    assert np.isnan(row["ibit_iv_slope"])
+
+
+def test_ibit_surface_metrics_without_any_skew_expiry_rr_is_nan() -> None:
+    date = "2024-06-03"
+    rows = [
+        _chain_row(date, 30, "put", -0.25, 0.70),
+        _chain_row(date, 30, "call", 0.25, 0.55),
+    ]
+
+    row = ibit_surface_metrics(pd.DataFrame(rows)).loc[pd.Timestamp(date)]
+
+    assert np.isnan(row["ibit_rr25"])
     assert np.isnan(row["ibit_iv_slope"])
 
 

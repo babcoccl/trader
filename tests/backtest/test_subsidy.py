@@ -3,6 +3,7 @@
 import math
 
 import pandas as pd
+import pytest
 
 from trader.backtest.subsidy import coinbase_fee_rate, run_with_ping_pong_subsidy
 
@@ -177,3 +178,54 @@ def test_result_is_normalized() -> None:
     )
     assert math.isfinite(result.equity.iloc[-1])
     assert 0.5 < result.equity.iloc[-1] < 1.5
+
+
+def test_alpha_rebalance_skips_assets_with_nan_open() -> None:
+    alt = "ETH-USD"
+    idx = pd.date_range("2024-01-01", periods=30)
+    closes = pd.DataFrame({SYM: 100.0, alt: 50.0}, index=idx)
+    opens = closes.copy()
+    opens[alt] = float("nan")
+    highs = closes * 1.005
+    lows = closes * 0.995
+    weights = pd.DataFrame(0.0, index=idx, columns=[SYM, alt])
+    weights.iloc[0, 0] = 0.5
+
+    result = run_with_ping_pong_subsidy(
+        opens,
+        highs,
+        lows,
+        closes,
+        weights,
+        CAPITAL,
+        "2024-01-01",
+        "2024-01-30",
+        band=0.0,
+        target_tier_volume=0.0,
+    )
+
+    alpha = [t for t in result.trades if t["size"] != 0.0]
+    assert alpha
+    assert {t["symbol"] for t in alpha} == {SYM}
+
+
+def test_positive_edge_booster_is_not_cash_capped() -> None:
+    opens, highs, lows, closes = _sideways(days=50)
+    result = run_with_ping_pong_subsidy(
+        opens,
+        highs,
+        lows,
+        closes,
+        _zero_weights(closes),
+        CAPITAL,
+        "2024-01-01",
+        "2024-02-19",
+        target_tier_volume=10_000.0,
+        daily_booster_cap_usd=2_000.0,
+        spread_capture_bps=100.0,
+    )
+
+    booster = _booster_trades(result)
+    assert booster
+    boost = min(2_000.0, 10_000.0)
+    assert booster[0]["pnl"] == pytest.approx((boost * (0.0100 - 0.0040)) / CAPITAL)

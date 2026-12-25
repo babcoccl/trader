@@ -350,3 +350,12 @@ def test_run_board_synthetic_macro_onchain(
         new = after[name].get(perturb_day, np.nan)
         if np.isfinite(old):
             assert new == pytest.approx(old)
+
+
+def test_cusum_vol_shift_zero_variance_window_stays_flat() -> None:
+    idx = pd.date_range("2024-01-01", periods=10, freq="D")
+    close = pd.Series(100.0, index=idx)
+
+    out = cusum_vol_shift(close, window=5)
+
+    assert out.isna().all()

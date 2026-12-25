@@ -946,3 +946,102 @@ def test_options_compact_allocates_residual_and_flags_high_is_sharpe() -> None:
 
     assert compact["asset_contrib"] == {"BTC": 1.2, "ETH": -0.2}
     assert "IS_SHARPE_GT_3" in compact["overfit_warnings"]
+
+
+def test_load_intraday_primary_wins_over_alt_duplicate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary = tmp_path / "primary.csv"
+    alt = tmp_path / "alt.csv"
+    primary.write_text(
+        "timestamp,BTC-USD_open,BTC-USD_high,BTC-USD_low,BTC-USD_close\n"
+        "2024-01-01 00:00:00,100,101,99,100\n"
+    )
+    alt.write_text(
+        "timestamp,BTC-USD_open,BTC-USD_high,BTC-USD_low,BTC-USD_close,"
+        "ETH-USD_open,ETH-USD_high,ETH-USD_low,ETH-USD_close\n"
+        "2024-01-01 00:00:00,200,201,199,200,50,51,49,50\n"
+    )
+    monkeypatch.setattr(service, "INTRADAY_CSV", primary)
+    monkeypatch.setattr(service, "ALT_INTRADAY_CSV", alt)
+
+    out = service.load_intraday(primary)
+
+    assert out is not None
+    assert out["BTC-USD"]["close"].iloc[0] == 100.0
+    assert out["ETH-USD"]["close"].iloc[0] == 50.0
+
+
+def test_net_of_fee_trade_returns_skips_nonpositive_nav() -> None:
+    day = pd.Timestamp("2024-01-02")
+    trades = [
+        {
+            "date": day,
+            "symbol": "BTC-USD",
+            "side": "SELL",
+            "size": 1.0,
+            "price": 100.0,
+            "pnl": 1.0,
+            "fee": 0.0,
+            "closing": True,
+        }
+    ]
+    zero_nav = pd.Series([0.0], index=[day])
+
+    assert (
+        service._net_of_fee_trade_returns(trades, zero_nav, zero_nav, "2024-01-01")
+        == []
+    )
+
+
+def test_compact_single_bar_equity_has_no_asset_attribution() -> None:
+    idx = pd.date_range("2024-01-01", periods=1, freq="D")
+    result = engine.BacktestResult(
+        equity=pd.Series([1.0], index=idx),
+        weights=pd.DataFrame({"BTC-USD": [0.0]}, index=idx),
+        turnover=pd.Series([0.0], index=idx),
+        exposure=pd.Series([0.0], index=idx),
+        trades=[],
+    )
+
+    compact = service._compact(
+        _params(strategy_sleeve="regime_composite"),
+        result,
+        opens=None,
+        closes=None,
+        combined=None,
+        tier="adv2_spot",
+        data_status="ok",
+    )
+
+    assert compact["asset_contrib"] == {}
+
+
+def test_funding_cashflow_ignores_short_symbol_missing_funding_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opens, closes = _flat_fixture()
+    idx = closes.index
+    weights = pd.DataFrame({"BTC-USD": -0.2, "ETH-USD": -0.2}, index=idx)
+    funding = pd.DataFrame({"BTC-USD": 0.001}, index=idx)
+    funding_pnl = pd.Series(0.0, index=idx)
+    monkeypatch.setattr(engine, "load_fixture", lambda *a, **k: (opens, closes))
+    monkeypatch.setattr(
+        service, "_candidate_weights", lambda *a, **k: (weights, funding_pnl)
+    )
+    monkeypatch.setattr(service, "load_funding", lambda *a, **k: funding)
+
+    result = service.execute_backtest(
+        _params(
+            strategy_sleeve="trend_long_short_fut",
+            start_date="2024-01-01",
+            end_date="2024-01-30",
+            params={
+                "rebalance_band": 0.0,
+                "veto_neg_funding": False,
+                "include_funding_pnl": True,
+            },
+        )
+    )
+
+    assert result.compact_summary["data_status"] == "ok"

@@ -34,6 +34,31 @@ pytestmark = pytest.mark.skipif(
     not TEST_URL, reason="TEST_DATABASE_URL not set (needs a Postgres database)"
 )
 
+
+def test_latest_adx_falls_back_when_resampled_intraday_bars_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    idx = pd.date_range("2024-01-01", periods=1, freq="5min", tz=UTC)
+    intraday = pd.DataFrame(
+        {"high": [np.nan], "low": [np.nan], "close": [np.nan], "source": ["x"]},
+        index=idx,
+    )
+    daily_empty = pd.DataFrame(columns=["high", "low", "close", "source"])
+
+    def fake_load(
+        session: object,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+    ) -> pd.DataFrame:
+        return intraday if timeframe == "5m" else daily_empty
+
+    monkeypatch.setattr(subsidy.candles_mod, "load", fake_load)
+
+    assert subsidy._latest_adx(object(), datetime(2024, 1, 2, tzinfo=UTC)) is None
+
+
 NOW = datetime(2026, 11, 20, 12, 0, 10, tzinfo=UTC)
 
 

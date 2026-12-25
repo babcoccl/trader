@@ -9,7 +9,9 @@ from trader.backtest.sleeves import (
     cross_sectional_momentum_weights,
     regime_composite_weights,
     session_flow_signal,
+    trend_long_short_fut_weights,
     vol_funding_call_debit_signal,
+    vol_vrp_entry_signal,
 )
 
 N = 160
@@ -153,3 +155,46 @@ def test_session_flow_validation_and_missing_etf_inputs() -> None:
     all_nan = pd.DataFrame({"btc_etf_flow_musd": np.nan}, index=idx)
     out = session_flow_signal(closes, all_nan, mode="etf_flow_cond")
     assert (out == 0.0).all().all()
+
+
+def test_momentum_gross_cap_handles_twenty_way_float_rounding() -> None:
+    closes = pd.DataFrame(
+        {f"A{i}-USD": _series(0.004 + i * 0.00001, 0.001) for i in range(20)},
+        index=IDX,
+    )
+
+    weights = cross_sectional_momentum_weights(
+        closes, vol_target=10.0, top_k=20, btc_gate=False
+    )
+
+    assert weights.iloc[-1].sum() <= 1.0
+    assert weights.iloc[-1].max() < 0.05
+
+
+def test_trend_long_short_without_funding_has_zero_cashflow() -> None:
+    closes = _closes(**{"BTC-USD": _series(0.002, 0.01)})
+
+    _, funding_cf = trend_long_short_fut_weights(closes, funding=None)
+
+    assert (funding_cf == 0.0).all()
+
+
+def test_trend_long_short_skips_asset_missing_funding_column() -> None:
+    closes = _closes(
+        **{"BTC-USD": _series(0.002, 0.01), "ETH-USD": _series(0.001, 0.01)}
+    )
+    funding = pd.DataFrame({"BTC-USD": 0.0001}, index=IDX)
+
+    _, funding_cf = trend_long_short_fut_weights(closes, funding=funding)
+
+    assert not funding_cf.isna().any()
+
+
+def test_vol_vrp_entry_signal_allows_disabled_percentile_gate() -> None:
+    closes = _closes(**{"BTC-USD": _series(0.002, 0.01)})
+    dvol = pd.DataFrame({"BTC-USD_dvol_close": 0.5}, index=IDX)
+
+    out = vol_vrp_entry_signal(closes, dvol, min_dvol_pct=None)
+
+    assert out.dtype == bool
+    assert not out.isna().any()

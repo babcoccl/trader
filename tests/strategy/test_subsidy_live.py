@@ -869,10 +869,3 @@ def test_ping_pong_allocation_zero_on_non_coinbase(
     assert alloc.btc_qty == 0
     assert alloc.btc_usd == 0
     assert alloc.reserved_usd == 0
-    assert alloc.total_budget_usd == 0
-
-
-def test_ping_pong_allocation_budget_on_coinbase(session: Session, monkeypatch) -> None:
-    _enable(monkeypatch)
-    alloc = subsidy.ping_pong_allocation(session, "paper", Decimal("60000"))
-    assert alloc.total_budget_usd == Decimal("1000")

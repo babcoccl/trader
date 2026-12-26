@@ -582,7 +582,8 @@ export function Yield() {
   const tvl = objectAt(radar, ["defi_tvl"]) ?? objectAt(briefing, ["defi_tvl", "tvl", "macro_tvl"]);
   const tvlVsPeak = tvlDrawdown(tvl);
   const tvlTrigger = Math.abs(numberAt(tvl, ["trigger_pct", "stress_trigger_pct", "brake_trigger_pct"], -0.15));
-  const tvlStress = tvl?.macro_stress_active === true || Math.abs(Math.min(0, tvlVsPeak)) >= tvlTrigger;
+  const macroStressFlag = tvl?.macro_stress_active;
+  const tvlStress = typeof macroStressFlag === "boolean" ? macroStressFlag : Math.abs(Math.min(0, tvlVsPeak)) >= tvlTrigger;
   const tvlPct = Math.min(100, (Math.abs(Math.min(0, tvlVsPeak)) / tvlTrigger) * 100);
   const scanBlocks = objectAt(briefing, ["scan_blocks", "safety_gate_blocks"]);
   const blocksObject = objectAt(scanBlocks, ["counts"]) ?? scanBlocks;

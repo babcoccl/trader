@@ -272,7 +272,7 @@ function TvlChip({ row }: { row: YieldJson | undefined }) {
   }
   const vsPeak = tvlDrawdown(row);
   const trigger = Math.abs(numberAt(row, ["trigger_pct", "stress_trigger_pct", "brake_trigger_pct"], -0.15));
-  const stress = row.macro_stress_active === true || Math.abs(Math.min(0, vsPeak)) >= trigger;
+  const stress = typeof row.macro_stress_active === "boolean" ? row.macro_stress_active : Math.abs(Math.min(0, vsPeak)) >= trigger;
   return (
     <span className={`chip ${stress ? "chip--problem" : "chip--gain"}`} data-testid="tvl-radar-chip">
       TVL <strong>{stress ? signedPct(vsPeak, 1) : "OK"}</strong>

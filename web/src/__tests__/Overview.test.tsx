@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StrategiesOut, StrategyPositionOut, SubsidyOut, YieldSummaryOut } from "../api/client";
+import type { StrategiesOut, StrategyPositionOut, SubsidyOut, YieldJson, YieldSummaryOut } from "../api/client";
 import { Overview } from "../pages/Overview";
 import { liveYieldSummary, makeDecision, makeStatus } from "./fixtures";
 
@@ -513,6 +513,19 @@ describe("Overview command center", () => {
     expect(screen.getByText("$5,125")).toBeInTheDocument();
     expect(screen.getByText("+$41.20 vs HODL")).toBeInTheDocument();
     expect(screen.getByText("DD -1.2%")).toBeInTheDocument();
+  });
+
+  it("trusts an explicit calm macro-stress flag over the drawdown fallback", async () => {
+    mockBase();
+    const calmLive = structuredClone(liveYieldSummary);
+    const radar = calmLive.briefing?.radar as YieldJson | undefined;
+    const tvl = radar?.defi_tvl as YieldJson | undefined;
+    if (tvl) tvl.macro_stress_active = false;
+    yieldSummaryMock.mockResolvedValue(calmLive);
+    renderOverview();
+
+    expect(await screen.findByLabelText("Yield Harvester summary")).toBeInTheDocument();
+    expect(screen.getByTestId("tvl-radar-chip")).toHaveTextContent("TVL OK");
   });
 
   it("shows unknown yield radar state before the first briefing", async () => {

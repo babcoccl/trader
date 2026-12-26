@@ -109,7 +109,7 @@ describe("Yield", () => {
     expect(await screen.findByText(/FRESH/)).toHaveTextContent("2026-12-26");
     expect(screen.getByText(/Last snapshot:/)).toHaveTextContent("04:05 UTC · 6/7 sources ok");
     expect(screen.getAllByText("$5,124.80").length).toBeGreaterThan(0);
-    expect(screen.getByText("0.02% so far")).toBeInTheDocument();
+    expect(screen.getByText("0.02% so far")).toHaveClass("warn");
     expect(screen.getByText("+0.24%")).toBeInTheDocument();
     expect(screen.getByText(/SOL \+0\.41%/)).toBeInTheDocument();
     expect(screen.getByText(/Day 5/)).toBeInTheDocument();

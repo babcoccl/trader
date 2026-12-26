@@ -292,12 +292,18 @@ function tvlDrawdown(row: YieldJson | undefined): number {
   return current !== undefined && peak ? current / peak - 1 : 0;
 }
 
-function scalingFriction(row: YieldJson, dayN: number): { value: number; cumulative: boolean } {
+function scalingFriction(row: YieldJson, dayN: number): { value: number; cumulative: boolean; annualized: number | undefined } {
+  const annualized = firstNumberAt(row, ["annualized_friction_pct", "friction_pct"]);
   if (dayN > 0 && dayN < 7) {
     const cumulative = firstNumberAt(row, ["cumulative_friction_pct"]);
-    if (cumulative !== undefined) return { value: cumulative, cumulative: true };
+    if (cumulative !== undefined) return { value: cumulative, cumulative: true, annualized };
   }
-  return { value: numberAt(row, ["annualized_friction_pct", "friction_pct"]), cumulative: false };
+  return { value: annualized ?? 0, cumulative: false, annualized };
+}
+
+function frictionTone(annualized: number | undefined): string {
+  if (annualized === undefined) return "";
+  return annualized < 0.005 ? "gain" : "warn";
 }
 
 function scalingSize(row: YieldJson): string {
@@ -570,6 +576,7 @@ export function Yield() {
   const scalingModeAFriction = modeAScaling ? scalingFriction(modeAScaling, dayN) : undefined;
   const frictionPct = directFrictionPct ?? scalingModeAFriction?.value ?? 0;
   const frictionIsCumulative = directFrictionPct === undefined && scalingModeAFriction?.cumulative === true;
+  const frictionAnnualizedPct = directFrictionPct ?? scalingModeAFriction?.annualized;
   const crash = objectAt(briefing, ["crash_brake", "crash_radar", "radar"]);
   const radar = objectAt(briefing, ["radar"]);
   const tvl = objectAt(radar, ["defi_tvl"]) ?? objectAt(briefing, ["defi_tvl", "tvl", "macro_tvl"]);
@@ -631,7 +638,7 @@ export function Yield() {
           deltaTone="muted"
           footer={
             <>
-              <span>Mode A friction <strong className={`mono ${frictionPct < 0.005 ? "gain" : "warn"}`}>{pct(frictionPct, 2, false)}{frictionIsCumulative ? " so far" : "/yr"}</strong></span>
+              <span>Mode A friction <strong className={`mono ${frictionTone(frictionAnnualizedPct)}`}>{pct(frictionPct, 2, false)}{frictionIsCumulative ? " so far" : "/yr"}</strong></span>
               <span className="dim">Target &lt; 0.50%</span>
             </>
           }
@@ -850,7 +857,7 @@ export function Yield() {
                     <tr key={stringAt(row, ["id", "capital_usd", "size", "portfolio_size"], String(index))}>
                       <td className="mono">{scalingSize(row)}</td>
                       <td className="num">{nowWorth === undefined ? "—" : money(nowWorth)}</td>
-                      <td className={`num ${friction.value < 0.005 ? "gain" : "warn"}`}>{pct(friction.value, 2, false)}{friction.cumulative ? " so far" : "/yr"}</td>
+                      <td className={`num ${frictionTone(friction.annualized)}`}>{pct(friction.value, 2, false)}{friction.cumulative ? " so far" : "/yr"}</td>
                       <td><span className={`pill ${row.l1_pendle_active === true ? "pill--gain" : "pill--warn"}`}>{row.l1_pendle_active === true ? "ACTIVE" : "OFF"}</span></td>
                       <td className="muted">{rowAsset(row, ["note", "detail"])}</td>
                     </tr>

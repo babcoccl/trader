@@ -116,6 +116,30 @@ function rowsFrom(value: unknown): YieldJson[] {
   return Object.values(value).flatMap((entry) => (Array.isArray(entry) ? entry.filter(isObject) : []));
 }
 
+function keyedRowsFrom(value: unknown, keyName: string): YieldJson[] {
+  if (Array.isArray(value)) return value.filter(isObject);
+  if (!isObject(value)) return [];
+  const keyed = Object.entries(value).flatMap(([key, entry]) =>
+    Array.isArray(entry) ? entry.filter(isObject).map((row) => ({ ...row, [keyName]: key })) : [],
+  );
+  return keyed.length > 0 ? keyed : rowsFrom(value);
+}
+
+function firstNumberAt(row: YieldJson | undefined, keys: string[]): number | undefined {
+  if (!row) return undefined;
+  for (const key of keys) {
+    const value = asNumber(row[key]);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function keyCount(value: unknown): number | undefined {
+  if (isObject(value)) return Object.keys(value).length;
+  if (Array.isArray(value)) return value.length;
+  return undefined;
+}
+
 function stringsFrom(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -167,9 +191,11 @@ function normalizeScorecard(summary: YieldJson | undefined): ScorecardRow[] {
     return {
       id,
       label: portfolioLabel(id, stringAt(row, ["label", "display_name"])),
-      started: stringAt(row, ["started", "started_at", "start_date", "date"], "—").slice(0, 10),
+      started: firstNumberAt(row, ["starting"]) !== undefined
+        ? money(numberAt(row, ["starting"]))
+        : stringAt(row, ["started", "started_at", "start_date", "date"], "—").slice(0, 10),
       valueUsd,
-      todayUsd: numberAt(row, ["today_usd", "daily_pnl_usd", "today_pnl_usd"]),
+      todayUsd: numberAt(row, ["today_change_usd", "today_usd", "daily_pnl_usd", "today_pnl_usd"]),
       totalPnlUsd,
       totalReturnPct: numberAt(row, ["total_return_pct", "return_pct"], totalPnlUsd / 5000),
       extraVsHodlUsd: asNumber(row.extra_vs_hodl_usd) ?? asNumber(row.alpha_vs_hodl_usd) ?? null,
@@ -256,6 +282,44 @@ function tone(value: number): string {
   return value < 0 ? "loss" : "gain";
 }
 
+function tvlDrawdown(row: YieldJson | undefined): number {
+  const rawDrawdown = asNumber(row?.drawdown_pct);
+  if (rawDrawdown !== undefined) return rawDrawdown > 0 ? -rawDrawdown : rawDrawdown;
+  const explicit = firstNumberAt(row, ["vs_peak_pct", "current_vs_peak_pct", "vs_peak"]);
+  if (explicit !== undefined) return explicit;
+  const current = firstNumberAt(row, ["combined_tvl_usd", "current_usd"]);
+  const peak = firstNumberAt(row, ["peak_60d_usd", "peak_usd"]);
+  return current !== undefined && peak ? current / peak - 1 : 0;
+}
+
+function scalingFriction(row: YieldJson, dayN: number): { value: number; cumulative: boolean } {
+  if (dayN > 0 && dayN < 7) {
+    const cumulative = firstNumberAt(row, ["cumulative_friction_pct"]);
+    if (cumulative !== undefined) return { value: cumulative, cumulative: true };
+  }
+  return { value: numberAt(row, ["annualized_friction_pct", "friction_pct"]), cumulative: false };
+}
+
+function scalingSize(row: YieldJson): string {
+  const capital = firstNumberAt(row, ["capital_usd"]);
+  return capital !== undefined ? money(capital, false, 0) : stringAt(row, ["size", "portfolio_size"], "—");
+}
+
+function tradeTime(row: YieldJson): string {
+  const raw = stringAt(row, ["time", "executed_at", "created_at", "day", "step_date"], "");
+  if (!raw) return "—";
+  return raw.includes("T") ? formatTime(raw) : raw;
+}
+
+function tradeVenue(row: YieldJson, action: string): string {
+  const from = stringAt(row, ["from_venue", "from"]);
+  const to = stringAt(row, ["to_venue", "to"]);
+  if (!from && !to) return stringAt(row, ["venue"], "—");
+  if (action.includes("ROTATE") && from && to) return `${from} -> ${to}`;
+  if (action.includes("EXIT") || action.includes("RISK_OFF")) return from || to || "—";
+  return to || from || "—";
+}
+
 function actionTone(action: string): string {
   if (action.includes("RISK_OFF") || action.includes("EMERGENCY")) return "pill--loss";
   if (action.includes("RISK_ON") || action.includes("ENTER")) return "pill--gain";
@@ -273,7 +337,7 @@ function rowAsset(row: YieldJson, keys: string[]): string {
 }
 
 function rowPortfolio(row: YieldJson): string {
-  return stringAt(row, ["portfolio", "portfolio_id", "portfolioId"]);
+  return stringAt(row, ["portfolio_id", "portfolio", "portfolioId"]);
 }
 
 function copyText(text: string): void {
@@ -309,13 +373,16 @@ function StateCard({ title, children }: { title: string; children: React.ReactNo
 }
 
 function RadarRow({ asset, row }: { asset: "ETH" | "SOL"; row: YieldJson | undefined }) {
-  const spot = numberAt(row, ["spot", "price", "spot_usd"]);
+  const spot = numberAt(row, ["spot_price", "spot", "price", "spot_usd"]);
   const sma = numberAt(row, ["sma50", "sma_50", "sma"]);
   const distance = numberAt(row, ["pct_from_sma", "distance_pct", "vs_sma_pct"], sma ? spot / sma - 1 : 0);
   const daysBelow = numberAt(row, ["days_below_sma", "days_below"]);
   const status = stringAt(row, ["status"], daysBelow > 0 ? "brake" : Math.abs(distance) <= 0.02 ? "near" : "clear").toLowerCase();
-  const pillClass = status.includes("brake") || daysBelow > 0 ? "pill--loss" : status.includes("near") ? "pill--warn" : "pill--gain";
-  const label = status.includes("brake") || daysBelow > 0 ? "BRAKE ACTIVE" : status.includes("near") ? "NEAR ±2%" : "CLEAR";
+  const hasLiveFlags = row?.trend_brake_active !== undefined || row?.near_trigger !== undefined;
+  const brake = row?.trend_brake_active === true || (!hasLiveFlags && (status.includes("brake") || daysBelow > 0));
+  const near = !brake && (row?.near_trigger === true || (!hasLiveFlags && status.includes("near")));
+  const pillClass = brake ? "pill--loss" : near ? "pill--warn" : "pill--gain";
+  const label = brake ? "BRAKE ACTIVE" : near ? "NEAR ±2%" : "CLEAR";
   return (
     <div className="radar-row" data-testid={`${asset.toLowerCase()}-radar-row`}>
       <div className="kpi__sub">
@@ -385,11 +452,11 @@ export function Yield() {
   const scorecard = useMemo(() => normalizeScorecard(summary), [summary]);
   const navRows = useMemo(() => normalizeNav(navQuery.data), [navQuery.data]);
   const holdings = useMemo(
-    () => rowsFrom(briefing?.holdings ?? summary?.holdings),
+    () => keyedRowsFrom(briefing?.holdings ?? summary?.holdings, "portfolio_id"),
     [briefing, summary],
   );
   const scanRows = useMemo(
-    () => rowsFrom(briefing?.scan_top ?? scan?.rankings ?? briefing?.scan_rankings),
+    () => keyedRowsFrom(briefing?.scan_top ?? scan?.rankings ?? briefing?.scan_rankings, "sleeve"),
     [briefing, scan],
   );
   const scalingRows = useMemo(() => rowsFrom(briefing?.scaling), [briefing]);
@@ -494,22 +561,33 @@ export function Yield() {
   const readinessPct = (daysCompleted / daysRequired) * 100;
   const readinessPassed = readiness?.passed === true || daysCompleted >= daysRequired;
   const coinGrowth = objectAt(objectAt(briefing, ["coin_growth"]), ["mode_a_5k", "mode_a"]);
-  const ethGrowth = numberAt(coinGrowth, ["eth_pct", "eth", "eth_growth_pct"]);
-  const solGrowth = numberAt(coinGrowth, ["sol_pct", "sol", "sol_growth_pct"]);
+  const ethGrowth = numberAt(coinGrowth, ["eth_pct", "eth", "ETH", "eth_growth_pct"]);
+  const solGrowth = numberAt(coinGrowth, ["sol_pct", "sol", "SOL", "sol_growth_pct"]);
+  const dayN = numberAt(briefing, ["day_n"], 0);
   const friction = objectAt(briefing, ["friction", "costs"]);
-  const frictionPct = numberAt(friction, ["mode_a_annualized_pct", "mode_a_pct", "annualized_pct"], 0);
+  const directFrictionPct = firstNumberAt(friction, ["mode_a_annualized_pct", "mode_a_pct", "annualized_pct"]);
+  const modeAScaling = rowsFrom(briefing.scaling).find((row) => stringAt(row, ["id", "portfolio", "portfolio_id"]) === "mode_a_5k");
+  const scalingModeAFriction = modeAScaling ? scalingFriction(modeAScaling, dayN) : undefined;
+  const frictionPct = directFrictionPct ?? scalingModeAFriction?.value ?? 0;
+  const frictionIsCumulative = directFrictionPct === undefined && scalingModeAFriction?.cumulative === true;
   const crash = objectAt(briefing, ["crash_brake", "crash_radar", "radar"]);
-  const tvl = objectAt(briefing, ["defi_tvl", "tvl", "macro_tvl"]);
-  const tvlVsPeak = numberAt(tvl, ["vs_peak_pct", "drawdown_pct", "current_vs_peak_pct"]);
-  const tvlTrigger = numberAt(tvl, ["trigger_pct", "stress_trigger_pct"], -0.25);
-  const tvlPct = Math.min(100, Math.abs(tvlVsPeak / tvlTrigger) * 100);
-  const blocksObject = objectAt(briefing, ["scan_blocks", "safety_gate_blocks"]);
+  const radar = objectAt(briefing, ["radar"]);
+  const tvl = objectAt(radar, ["defi_tvl"]) ?? objectAt(briefing, ["defi_tvl", "tvl", "macro_tvl"]);
+  const tvlVsPeak = tvlDrawdown(tvl);
+  const tvlTrigger = Math.abs(numberAt(tvl, ["trigger_pct", "stress_trigger_pct", "brake_trigger_pct"], -0.15));
+  const tvlStress = tvl?.macro_stress_active === true || Math.abs(Math.min(0, tvlVsPeak)) >= tvlTrigger;
+  const tvlPct = Math.min(100, (Math.abs(Math.min(0, tvlVsPeak)) / tvlTrigger) * 100);
+  const scanBlocks = objectAt(briefing, ["scan_blocks", "safety_gate_blocks"]);
+  const blocksObject = objectAt(scanBlocks, ["counts"]) ?? scanBlocks;
   const blockEntries = Object.entries(blocksObject ?? {});
   const activeBlocks = blockEntries.filter(([, value]) => value === true || (asNumber(value) ?? 0) > 0);
-  const isFresh = briefing.fresh === true || health?.stale === false;
-  const lastSnapshot = stringAt(health, ["last_snapshot_at", "updated_at", "generated_at"], "");
-  const sourcesOk = numberAt(health, ["sources_ok"], 0);
-  const sourcesTotal = numberAt(health, ["sources_total"], sourcesOk);
+  const isFresh = briefing.fresh === true || briefing.data_fresh === true || health?.data_fresh === true || health?.stale === false;
+  const lastRun = objectAt(health, ["last_scheduled_run"]);
+  const lastSnapshot = stringAt(lastRun, ["finished_at_utc"]) || stringAt(health, ["last_snapshot_at", "updated_at", "generated_at"], "");
+  const runSourcesOk = keyCount(lastRun?.source_counts);
+  const runSourcesFailed = keyCount(lastRun?.failures) ?? 0;
+  const sourcesOk = runSourcesOk ?? numberAt(health, ["sources_ok"], 0);
+  const sourcesTotal = lastRun ? sourcesOk + runSourcesFailed : numberAt(health, ["sources_total"], sourcesOk);
 
   return (
     <div className="yield-page">
@@ -553,7 +631,7 @@ export function Yield() {
           deltaTone="muted"
           footer={
             <>
-              <span>Mode A friction <strong className={`mono ${frictionPct < 0.005 ? "gain" : "warn"}`}>{pct(frictionPct, 2, false)}/yr</strong></span>
+              <span>Mode A friction <strong className={`mono ${frictionPct < 0.005 ? "gain" : "warn"}`}>{pct(frictionPct, 2, false)}{frictionIsCumulative ? " so far" : "/yr"}</strong></span>
               <span className="dim">Target &lt; 0.50%</span>
             </>
           }
@@ -646,9 +724,9 @@ export function Yield() {
           <RadarRow asset="SOL" row={objectAt(crash, ["sol", "SOL"])} />
           <LimitGauge
             label="Combined DeFi TVL (60d Peak)"
-            valueText={`${pct(tvlVsPeak)} / ${pct(tvlTrigger, 0, false)} trigger`}
+            valueText={`${pct(tvlVsPeak)} / ${pct(-tvlTrigger, 0, false)} trigger`}
             pct={tvlPct}
-            fillColor={tvlVsPeak <= tvlTrigger ? "var(--accent-loss)" : "var(--accent-warn)"}
+            fillColor={tvlStress ? "var(--accent-loss)" : "var(--accent-warn)"}
             tickPct={100}
           />
           <div className="yield-blocks">
@@ -724,10 +802,10 @@ export function Yield() {
                       <td><span className="pill pill--defi">{portfolioLabel(rowPortfolio(row))}</span></td>
                       <td>{rowAsset(row, ["sleeve"])}</td>
                       <td>{rowAsset(row, ["venue"])}</td>
-                      <td>{rowAsset(row, ["protocol"])} / {rowAsset(row, ["chain"])}</td>
-                      <td className="mono">{rowAsset(row, ["asset", "pool", "symbol"])}</td>
+                      <td>{rowAsset(row, ["protocol"])} / {rowAsset(row, ["chain", "chain_id"])}</td>
+                      <td className="mono">{rowAsset(row, ["asset", "asset_symbol", "pool", "symbol"])}</td>
                       <td className="num">{money(numberAt(row, ["value_usd", "value"]))}</td>
-                      <td className="num gain">{pct(numberAt(row, ["live_apy", "apy"]), 1, false)}</td>
+                      <td className="num gain">{pct(numberAt(row, ["live_apy", "latest_apy", "apy"]), 1, false)}</td>
                       <td className="num">{numberAt(row, ["days_held", "days"])}</td>
                     </tr>
                   ))}
@@ -736,37 +814,48 @@ export function Yield() {
             </div>
           ) : venueTab === "scan" ? (
             <div className="table-wrap">
-              <table className="blotter">
+              <table className="blotter" data-testid="yield-scan-table">
                 <thead><tr><th>Sleeve</th><th>Venue</th><th>Pool</th><th className="num">Score APY</th><th className="num">Live APY</th><th className="num">TVL</th><th className="num">Gas</th><th>Oracle</th></tr></thead>
                 <tbody>
-                  {scanRows.map((row, index) => (
-                    <tr key={`${stringAt(row, ["venue"])}-${stringAt(row, ["pool"])}-${index}`}>
+                  {scanRows.map((row, index) => {
+                    const protocol = stringAt(row, ["protocol"]);
+                    const asset = stringAt(row, ["asset_symbol", "pool", "asset", "symbol"]);
+                    const pool = protocol && asset ? `${protocol} / ${asset}` : asset || protocol || "—";
+                    const oracle = stringAt(row, ["oracle_status", "oracle"], "live");
+                    return (
+                    <tr key={`${stringAt(row, ["sleeve"])}-${stringAt(row, ["venue", "name"])}-${pool}-${index}`}>
                       <td>{rowAsset(row, ["sleeve"])}</td>
-                      <td>{rowAsset(row, ["venue"])}</td>
-                      <td className="mono">{rowAsset(row, ["pool", "asset", "symbol"])}</td>
+                      <td>{rowAsset(row, ["venue", "name"])}</td>
+                      <td className="mono">{pool}</td>
                       <td className="num gain">{pct(numberAt(row, ["score_apy"]), 1, false)}</td>
-                      <td className="num">{pct(numberAt(row, ["live_apy", "apy"]), 1, false)}</td>
+                      <td className="num">{pct(numberAt(row, ["live_apy", "latest_apy", "apy"]), 1, false)}</td>
                       <td className="num">{compactUsd(numberAt(row, ["tvl_usd", "tvl"]))}</td>
                       <td className="num">{money(numberAt(row, ["gas_usd", "gas"]))}</td>
-                      <td><span className={`pill ${stringAt(row, ["oracle"], "live") === "live" ? "pill--gain" : "pill--warn"}`}>{rowAsset(row, ["oracle"])}</span></td>
+                      <td><span className={`pill ${oracle === "live" ? "pill--gain" : "pill--warn"}`}>{oracle}</span></td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           ) : (
             <div className="table-wrap">
-              <table className="blotter">
-                <thead><tr><th>Size</th><th className="num">Annualized Friction</th><th>L1 Pendle</th><th>Note</th></tr></thead>
+              <table className="blotter" data-testid="yield-scaling-table">
+                <thead><tr><th>Size</th><th className="num">Now Worth</th><th className="num">Annualized Friction</th><th>L1 Pendle</th><th>Note</th></tr></thead>
                 <tbody>
-                  {scalingRows.map((row) => (
-                    <tr key={stringAt(row, ["size", "portfolio_size"])}>
-                      <td className="mono">{rowAsset(row, ["size", "portfolio_size"])}</td>
-                      <td className={`num ${numberAt(row, ["annualized_friction_pct", "friction_pct"]) < 0.005 ? "gain" : "warn"}`}>{pct(numberAt(row, ["annualized_friction_pct", "friction_pct"]), 2, false)}/yr</td>
+                  {scalingRows.map((row, index) => {
+                    const friction = scalingFriction(row, dayN);
+                    const nowWorth = firstNumberAt(row, ["value_usd", "now_worth_usd"]);
+                    return (
+                    <tr key={stringAt(row, ["id", "capital_usd", "size", "portfolio_size"], String(index))}>
+                      <td className="mono">{scalingSize(row)}</td>
+                      <td className="num">{nowWorth === undefined ? "—" : money(nowWorth)}</td>
+                      <td className={`num ${friction.value < 0.005 ? "gain" : "warn"}`}>{pct(friction.value, 2, false)}{friction.cumulative ? " so far" : "/yr"}</td>
                       <td><span className={`pill ${row.l1_pendle_active === true ? "pill--gain" : "pill--warn"}`}>{row.l1_pendle_active === true ? "ACTIVE" : "OFF"}</span></td>
                       <td className="muted">{rowAsset(row, ["note", "detail"])}</td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -784,18 +873,21 @@ export function Yield() {
           {ledgerTab === "trades" ? (
             <div className="table-wrap">
               <table className="blotter" data-testid="yield-trades-table">
-                <thead><tr><th>Time</th><th>Portfolio</th><th>Action</th><th>Venue / Asset</th><th className="num">Amount</th><th className="num">Cost</th></tr></thead>
+                <thead><tr><th>Time</th><th>Portfolio</th><th>Action</th><th>Venue / Asset</th><th className="num">Amount</th><th className="num">Cost</th><th>Reason</th></tr></thead>
                 <tbody>
                   {filteredTrades.map((row, index) => {
                     const action = stringAt(row, ["action", "kind"], "ENTER").toUpperCase();
+                    const amountUsd = firstNumberAt(row, ["amount_usd"]);
+                    const venue = tradeVenue(row, action);
                     return (
-                      <tr key={`${stringAt(row, ["time", "executed_at"])}-${index}`}>
-                        <td className="mono">{formatTime(stringAt(row, ["time", "executed_at", "created_at"], ""))}</td>
+                      <tr key={`${stringAt(row, ["time", "executed_at", "day", "step_date"])}-${index}`}>
+                        <td className="mono">{tradeTime(row)}</td>
                         <td>{portfolioLabel(rowPortfolio(row))}</td>
                         <td><span className={`pill ${actionTone(action)}`}>{action}</span></td>
-                        <td>{rowAsset(row, ["venue"])} / <span className="mono">{rowAsset(row, ["asset", "symbol", "pool"])}</span></td>
-                        <td className="num">{stringAt(row, ["amount", "quantity"], "—")}</td>
+                        <td>{venue} / <span className="mono">{rowAsset(row, ["sleeve", "asset", "symbol", "pool"])}</span></td>
+                        <td className="num">{amountUsd === undefined ? stringAt(row, ["amount", "quantity"], "—") : money(amountUsd)}</td>
                         <td className="num">{money(numberAt(row, ["cost_usd", "value_usd", "notional_usd"]))}</td>
+                        <td className="muted">{rowAsset(row, ["reason"])}</td>
                       </tr>
                     );
                   })}

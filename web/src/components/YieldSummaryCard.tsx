@@ -223,10 +223,18 @@ function readiness(briefing: YieldJson | undefined): { done: number; required: n
 
 function freshness(summary: YieldSummaryOut, briefing: YieldJson | undefined): boolean {
   if (!briefing) return false;
-  if (typeof briefing.fresh === "boolean") return briefing.fresh;
   const health = objectAt(summary, ["health"]);
-  if (typeof health?.stale === "boolean") return !health.stale;
-  return true;
+  return briefing.fresh === true || briefing.data_fresh === true || health?.data_fresh === true || health?.stale === false;
+}
+
+function tvlDrawdown(row: YieldJson | undefined): number {
+  const rawDrawdown = asNumber(row?.drawdown_pct);
+  if (rawDrawdown !== undefined) return rawDrawdown > 0 ? -rawDrawdown : rawDrawdown;
+  const explicit = numberAt(row, ["vs_peak_pct", "current_vs_peak_pct", "vs_peak"], Number.NaN);
+  if (Number.isFinite(explicit)) return explicit;
+  const current = numberAt(row, ["combined_tvl_usd", "current_usd"], Number.NaN);
+  const peak = numberAt(row, ["peak_60d_usd", "peak_usd"], Number.NaN);
+  return Number.isFinite(current) && Number.isFinite(peak) && peak !== 0 ? current / peak - 1 : 0;
 }
 
 function CrashBrakeChip({ asset, row }: { asset: "ETH" | "SOL"; row: YieldJson | undefined }) {
@@ -237,10 +245,16 @@ function CrashBrakeChip({ asset, row }: { asset: "ETH" | "SOL"; row: YieldJson |
       </span>
     );
   }
-  const distance = numberAt(row, ["pct_from_sma", "distance_pct", "vs_sma_pct"]);
-  const status = stringAt(row, ["status"], Math.abs(pctValue(distance)) <= 2 ? "near" : "clear").toLowerCase();
-  const warn = status.includes("near") || status.includes("brake");
-  const chipClass = status.includes("brake") ? "chip--problem" : warn ? "chip--warn" : "chip--gain";
+  const spot = numberAt(row, ["spot_price", "spot", "price", "spot_usd"]);
+  const sma = numberAt(row, ["sma50", "sma_50", "sma"]);
+  const distance = numberAt(row, ["pct_from_sma", "distance_pct", "vs_sma_pct"], sma ? spot / sma - 1 : 0);
+  const daysBelow = numberAt(row, ["days_below_sma", "days_below"]);
+  const status = stringAt(row, ["status"], daysBelow > 0 ? "brake" : Math.abs(pctValue(distance)) <= 2 ? "near" : "clear").toLowerCase();
+  const hasLiveFlags = row.trend_brake_active !== undefined || row.near_trigger !== undefined;
+  const brake = row.trend_brake_active === true || (!hasLiveFlags && (status.includes("brake") || daysBelow > 0));
+  const near = !brake && (row.near_trigger === true || (!hasLiveFlags && status.includes("near")));
+  const warn = near || brake;
+  const chipClass = brake ? "chip--problem" : warn ? "chip--warn" : "chip--gain";
   return (
     <span className={`chip ${chipClass}`} data-testid={`${asset.toLowerCase()}-radar-chip`}>
       {asset} <strong>{signedPct(distance, 1)}{warn ? " ⚠" : ""}</strong>
@@ -256,12 +270,12 @@ function TvlChip({ row }: { row: YieldJson | undefined }) {
       </span>
     );
   }
-  const vsPeak = numberAt(row, ["vs_peak_pct", "drawdown_pct", "vs_peak"]);
-  const trigger = numberAt(row, ["trigger_pct", "brake_trigger_pct"], -0.25);
-  const ok = pctValue(vsPeak) >= pctValue(trigger);
+  const vsPeak = tvlDrawdown(row);
+  const trigger = Math.abs(numberAt(row, ["trigger_pct", "stress_trigger_pct", "brake_trigger_pct"], -0.15));
+  const stress = typeof row.macro_stress_active === "boolean" ? row.macro_stress_active : Math.abs(Math.min(0, vsPeak)) >= trigger;
   return (
-    <span className={`chip ${ok ? "chip--gain" : "chip--problem"}`} data-testid="tvl-radar-chip">
-      TVL <strong>{ok ? "OK" : signedPct(vsPeak, 1)}</strong>
+    <span className={`chip ${stress ? "chip--problem" : "chip--gain"}`} data-testid="tvl-radar-chip">
+      TVL <strong>{stress ? signedPct(vsPeak, 1) : "OK"}</strong>
     </span>
   );
 }
@@ -297,7 +311,8 @@ export function YieldSummaryCard({
   const briefing = objectAt(summary, ["briefing"]);
   const tiles = normalizePortfolioTiles(summary);
   const crashBrake = objectAt(briefing, ["crash_brake", "radar"]);
-  const tvl = objectAt(briefing, ["defi_tvl", "tvl"]);
+  const radar = objectAt(briefing, ["radar"]);
+  const tvl = objectAt(radar, ["defi_tvl"]) ?? objectAt(briefing, ["defi_tvl", "tvl"]);
   const trial = readiness(briefing);
   const alerts = alertCount(briefing);
   const fresh = freshness(summary, briefing);

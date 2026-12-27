@@ -2,9 +2,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StrategiesOut, StrategyPositionOut, SubsidyOut, YieldSummaryOut } from "../api/client";
+import type { StrategiesOut, StrategyPositionOut, SubsidyOut, YieldJson, YieldSummaryOut } from "../api/client";
 import { Overview } from "../pages/Overview";
-import { makeDecision, makeStatus } from "./fixtures";
+import { liveYieldSummary, makeDecision, makeStatus } from "./fixtures";
 
 vi.mock("../api/client", () => ({
   api: {
@@ -496,6 +496,36 @@ describe("Overview command center", () => {
     await user.click(screen.getByRole("button", { name: /USDC Only/ }));
     expect(navigate).toHaveBeenCalledTimes(2);
     expect(navigate).toHaveBeenLastCalledWith("Yield");
+  });
+
+  it("renders live yield-harvester schema values in the Command summary strip", async () => {
+    mockBase();
+    yieldSummaryMock.mockResolvedValue(liveYieldSummary);
+    renderOverview();
+
+    expect(await screen.findByLabelText("Yield Harvester summary")).toBeInTheDocument();
+    expect(screen.getByText("FRESH")).toBeInTheDocument();
+    expect(screen.getByText("DAY 5 / 14")).toBeInTheDocument();
+    expect(screen.getByText("1 ALERT")).toBeInTheDocument();
+    expect(screen.getByTestId("eth-radar-chip")).toHaveTextContent("ETH +4.7%");
+    expect(screen.getByTestId("sol-radar-chip")).toHaveTextContent("SOL +1.4% ⚠");
+    expect(screen.getByTestId("tvl-radar-chip")).toHaveTextContent("TVL -27.8%");
+    expect(screen.getByText("$5,125")).toBeInTheDocument();
+    expect(screen.getByText("+$41.20 vs HODL")).toBeInTheDocument();
+    expect(screen.getByText("DD -1.2%")).toBeInTheDocument();
+  });
+
+  it("trusts an explicit calm macro-stress flag over the drawdown fallback", async () => {
+    mockBase();
+    const calmLive = structuredClone(liveYieldSummary);
+    const radar = calmLive.briefing?.radar as YieldJson | undefined;
+    const tvl = radar?.defi_tvl as YieldJson | undefined;
+    if (tvl) tvl.macro_stress_active = false;
+    yieldSummaryMock.mockResolvedValue(calmLive);
+    renderOverview();
+
+    expect(await screen.findByLabelText("Yield Harvester summary")).toBeInTheDocument();
+    expect(screen.getByTestId("tvl-radar-chip")).toHaveTextContent("TVL OK");
   });
 
   it("shows unknown yield radar state before the first briefing", async () => {
